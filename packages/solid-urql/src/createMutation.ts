@@ -1,4 +1,4 @@
-import { createStore, reconcile } from 'solid-js/store';
+import { createStore } from 'solid-js';
 import {
   type AnyVariables,
   type DocumentInput,
@@ -9,8 +9,8 @@ import {
   createRequest,
 } from '@urql/core';
 import { useClient } from './context';
+import { updateData } from './utils';
 import { pipe, onPush, filter, take, toPromise } from 'wonka';
-import { batch } from 'solid-js';
 
 export type CreateMutationState<
   Data = any,
@@ -156,22 +156,20 @@ export const createMutation = <
     variables: Variables,
     context?: Partial<OperationContext>
   ) => {
-    setState({ ...initialResult, fetching: true });
+    setState(draft => ({ ...draft, ...initialResult, fetching: true }));
 
     const request = createRequest(query, variables);
     return pipe(
       client.executeMutation(request, context),
       onPush(result => {
-        batch(() => {
-          setState('data', reconcile(result.data));
-          setState({
-            fetching: false,
-            stale: result.stale,
-            error: result.error,
-            extensions: result.extensions,
-            operation: result.operation,
-            hasNext: result.hasNext,
-          });
+        setState(draft => {
+          updateData(draft, result.data);
+          draft.fetching = false;
+          draft.stale = result.stale;
+          draft.error = result.error;
+          draft.extensions = result.extensions;
+          draft.operation = result.operation;
+          draft.hasNext = result.hasNext;
         });
       }),
       filter(result => !result.hasNext),

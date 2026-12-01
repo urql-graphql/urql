@@ -1,7 +1,17 @@
 import { mergeConfig } from 'vitest/config';
-import solidPlugin from 'vite-plugin-solid';
 import baseConfig from '../../vitest.config';
 
+// Solid 2's Vite plugin requires Vite 6+, so tests don't compile JSX and
+// instead resolve Solid's browser development builds directly.
 export default mergeConfig(baseConfig, {
-  plugins: [solidPlugin({ hot: false })],
+  resolve: {
+    conditions: ['browser', 'development'],
+  },
+  test: {
+    server: {
+      deps: {
+        inline: [/solid-js/, /@solidjs\//],
+      },
+    },
+  },
 });
