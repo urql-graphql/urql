@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+/// <reference types="vitest/jsdom" />
+
 import { empty, fromValue, pipe, Source, subscribe, toPromise } from 'wonka';
 import {
   vi,
@@ -14,14 +17,11 @@ import {
 import { Client } from '../client';
 import { makeOperation } from '../utils';
 import { queryOperation } from '../test-utils';
-import { OperationResult } from '../types';
+import { OperationContext, OperationResult } from '../types';
 import { fetchExchange } from './fetch';
 
 const fetch = (globalThis as any).fetch as Mock;
 const abort = vi.fn();
-
-const abortError = new Error();
-abortError.name = 'AbortError';
 
 beforeAll(() => {
   (globalThis as any).AbortController = function AbortController() {
@@ -205,5 +205,159 @@ describe('on teardown', () => {
 
     expect(fetch).toHaveBeenCalledTimes(0);
     expect(abort).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe('with a caller signal', () => {
+  const TestAbortController = jsdom.window
+    .AbortController as typeof AbortController;
+
+  const execute = (fetchOptions: OperationContext['fetchOptions']) =>
+    pipe(
+      fromValue({
+        ...queryOperation,
+        context: { ...queryOperation.context, fetchOptions },
+      }),
+      fetchExchange(exchangeArgs)
+    );
+
+  const waitForRequest = () =>
+    new Promise<AbortSignal>(started => {
+      fetch.mockImplementation((_url, { signal }: { signal: AbortSignal }) => {
+        started(signal);
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason));
+        });
+      });
+    });
+
+  beforeEach(() => {
+    vi.stubGlobal('AbortController', TestAbortController);
+    fetch.mockImplementation(async (_url, { signal }: RequestInit) => {
+      if (signal?.aborted) throw signal.reason;
+      return new Response(response, {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('passes an already-aborted signal to fetch and returns an AbortError', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await pipe(
+      execute({ signal: controller.signal }),
+      toPromise
+    );
+
+    expect(result.error?.networkError).toBe(controller.signal.reason);
+    expect(result.error?.networkError?.name).toBe('AbortError');
+    expect(result.hasNext).toBe(false);
+  });
+
+  it('aborts an in-flight request using the signal from the options factory', async () => {
+    const controller = new AbortController();
+    const reason = new Error('Cancel this request');
+    const fetchOptions = vi.fn(() => ({ signal: controller.signal }));
+    const started = waitForRequest();
+    const result = pipe(execute(fetchOptions), toPromise);
+    const signal = await started;
+
+    controller.abort(reason);
+
+    expect(signal.aborted).toBe(true);
+    expect((await result).error?.networkError).toBe(reason);
+    expect(fetchOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an AbortError when a streamed response body is aborted', async () => {
+    const controller = new AbortController();
+    const reading = new Promise<AbortSignal>(started => {
+      fetch.mockImplementation(
+        async (_url, { signal }: { signal: AbortSignal }) => {
+          const body = new ReadableStream(
+            {
+              start(stream) {
+                signal.addEventListener('abort', () =>
+                  stream.error(signal.reason)
+                );
+              },
+              pull() {
+                started(signal);
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          return {
+            status: 200,
+            headers: new Map([['Content-Type', 'text/event-stream']]),
+            body: { getReader: () => body.getReader() },
+          };
+        }
+      );
+    });
+    const result = pipe(execute({ signal: controller.signal }), toPromise);
+    const signal = await reading;
+
+    controller.abort();
+
+    expect(signal.aborted).toBe(true);
+    expect((await result).error?.networkError).toBe(controller.signal.reason);
+  });
+
+  it('removes the abort listener when a request completes', async () => {
+    const { signal } = new AbortController();
+    const add = vi.spyOn(signal, 'addEventListener');
+    const remove = vi.spyOn(signal, 'removeEventListener');
+
+    const result = await pipe(execute({ signal }), toPromise);
+
+    expect(result.data).toEqual(JSON.parse(response).data);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0][1]);
+    expect(signal.aborted).toBe(false);
+  });
+
+  it('still aborts on teardown and removes the listener from the caller signal', async () => {
+    const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, 'addEventListener');
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    const started = waitForRequest();
+    const onResult = vi.fn();
+    const client = new Client({
+      url: queryOperation.context.url,
+      exchanges: [fetchExchange],
+    });
+    const { unsubscribe } = client
+      .query(queryOperation.query, queryOperation.variables, {
+        fetchOptions: { signal: controller.signal },
+      })
+      .subscribe(onResult);
+    const signal = await started;
+
+    unsubscribe();
+    await new Promise(resolve => setTimeout(resolve));
+
+    expect(signal.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(false);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0][1]);
+    expect(onResult).not.toHaveBeenCalled();
+  });
+
+  it('passes through the caller signal when AbortController is unavailable', async () => {
+    const { signal } = new AbortController();
+    vi.stubGlobal('AbortController', undefined);
+
+    await pipe(execute({ signal }), toPromise);
+
+    expect(fetch).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ signal })
+    );
   });
 });

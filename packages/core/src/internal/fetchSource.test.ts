@@ -64,7 +64,17 @@ describe('on success', () => {
 
     expect(fetch).toHaveBeenCalled();
     expect(fetch.mock.calls[0][0]).toBe('https://test.com/graphql');
-    expect(fetch.mock.calls[0][1]).toBe(fetchOptions);
+    expect(fetch.mock.calls[0][1]).toEqual(fetchOptions);
+  });
+
+  it('does not write its own signal to the given fetch options', async () => {
+    const fetchOptions: RequestInit = {};
+    await pipe(
+      makeFetchSource(queryOperation, 'https://test.com/graphql', fetchOptions),
+      toPromise
+    );
+
+    expect('signal' in fetchOptions).toBe(false);
   });
 
   it('uses the mock fetch if given', async () => {
