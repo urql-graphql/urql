@@ -362,6 +362,8 @@ export function useQuery<
     const request = state[2][1];
 
     let hasResult = false;
+    let isSubscribed = true;
+    let lastResult: OperationResult<Data, Variables> | undefined;
 
     const updateResult = (result: Partial<UseQueryState<Data, Variables>>) => {
       hasResult = true;
@@ -377,14 +379,27 @@ export function useQuery<
       const subscription = pipe(
         source,
         onEnd(() => {
-          updateResult({ fetching: false });
+          // When the source ends by itself, e.g. after a teardown, keep the last result
+          updateResult(
+            isSubscribed && lastResult
+              ? {
+                  fetching: false,
+                  data: lastResult.data,
+                  error: lastResult.error,
+                }
+              : { fetching: false }
+          );
         }),
-        subscribe(updateResult)
+        subscribe(result => {
+          lastResult = result;
+          updateResult(result);
+        })
       );
 
       if (!hasResult) updateResult({ fetching: true });
 
       return () => {
+        isSubscribed = false;
         cache.dispose(request.key);
         subscription.unsubscribe();
       };

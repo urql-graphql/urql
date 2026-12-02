@@ -139,6 +139,10 @@ export const subscriptionExchange =
 
       return make<OperationResult>(observer => {
         let isComplete = false;
+        // Set when the transport has ended the subscription itself
+        let isClosed = false;
+        // Set when the subscription is cancelled while the transport is open
+        let isTornDown = false;
         let sub: Subscription | void;
         let result: OperationResult | void;
 
@@ -156,6 +160,7 @@ export const subscriptionExchange =
           sub = observableish.subscribe({
             next: nextResult,
             error(error) {
+              isClosed = true;
               if (Array.isArray(error)) {
                 // NOTE: This is an exception for transports that deliver `GraphQLError[]`, as part
                 // of the observer’s error callback (may happen as part of `graphql-ws`).
@@ -168,6 +173,7 @@ export const subscriptionExchange =
               observer.complete();
             },
             complete() {
+              isClosed = true;
               if (!isComplete) {
                 isComplete = true;
                 if (result && result.hasNext) {
@@ -181,9 +187,13 @@ export const subscriptionExchange =
               }
             },
           });
+
+          // A value emitted during `subscribe` may have already cancelled it
+          if (isTornDown) sub.unsubscribe();
         });
 
         return () => {
+          isTornDown = !isClosed;
           isComplete = true;
           if (sub) sub.unsubscribe();
         };

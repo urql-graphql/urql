@@ -2,6 +2,7 @@ import { vi, expect, it } from 'vitest';
 
 import {
   empty,
+  onEnd,
   publish,
   subscribe,
   fromValue,
@@ -142,3 +143,72 @@ it('should allow providing a custom isSubscriptionOperation implementation', asy
 
   expect(isSubscriptionOperation).toHaveBeenCalled();
 });
+
+it('unsubscribes when the operation ends on a value emitted during subscribe', async () => {
+  const exchangeArgs = {
+    dispatchDebug: vi.fn(),
+    forward: () => empty as Source<OperationResult>,
+    client: {} as Client,
+  };
+
+  const unsubscribe = vi.fn();
+  const forwardSubscription: SubscriptionForwarder = () => ({
+    subscribe(observer) {
+      observer.next(subscriptionResult);
+      return { unsubscribe };
+    },
+  });
+
+  const data = await pipe(
+    fromValue(subscriptionOperation),
+    subscriptionExchange({ forwardSubscription })(exchangeArgs),
+    take(1),
+    toPromise
+  );
+
+  expect(data.data).toEqual(subscriptionResult.data);
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['complete', 0],
+  ['next and complete', 2],
+  ['error', 1],
+] as const)(
+  'does not unsubscribe when the transport ends with %s during subscribe',
+  async (terminal, resultCount) => {
+    const unsubscribe = vi.fn();
+    const forwardSubscription: SubscriptionForwarder = () => ({
+      subscribe(observer) {
+        if (terminal === 'error') {
+          observer.error(new Error('closed'));
+        } else {
+          if (terminal === 'next and complete')
+            observer.next(subscriptionResult);
+          observer.complete();
+        }
+        return { unsubscribe };
+      },
+    });
+
+    const client = createClient({
+      url: 'test',
+      exchanges: [subscriptionExchange({ forwardSubscription })],
+    });
+
+    const end = vi.fn();
+    const results: OperationResult[] = [];
+    pipe(
+      client.executeRequestOperation(subscriptionOperation),
+      onEnd(end),
+      subscribe(result => {
+        results.push(result);
+      })
+    );
+
+    await new Promise(resolve => setTimeout(resolve));
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(resultCount);
+    expect(unsubscribe).not.toHaveBeenCalled();
+  }
+);

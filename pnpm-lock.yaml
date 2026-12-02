@@ -177,6 +177,22 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1(@types/node@18.19.50)(jsdom@25.0.0)(terser@5.32.0)
 
+  exchanges/abort:
+    dependencies:
+      '@urql/core':
+        specifier: workspace:^6.0.3
+        version: link:../../packages/core
+      wonka:
+        specifier: ^6.3.2
+        version: 6.3.2
+    devDependencies:
+      '@urql/exchange-graphcache':
+        specifier: workspace:*
+        version: link:../graphcache
+      graphql:
+        specifier: ^16.6.0
+        version: 16.9.0
+
   exchanges/auth:
     dependencies:
       '@urql/core':

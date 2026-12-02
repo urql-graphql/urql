@@ -17,6 +17,7 @@ import {
   toArray,
   toPromise,
   onPush,
+  onEnd,
   tap,
   take,
   fromPromise,
@@ -503,6 +504,46 @@ describe('queuing behavior', () => {
     );
 
     unsubscribe();
+  });
+
+  it('ends without reemitting results as stale when a teardown is reexecuted', () => {
+    const output: OperationResult[] = [];
+    const onEndSpy = vi.fn();
+
+    const exchange: Exchange = () => ops$ =>
+      pipe(
+        ops$,
+        filter(op => op.kind !== 'teardown'),
+        map(op => ({
+          hasNext: false,
+          stale: false,
+          data: 1,
+          operation: op,
+        }))
+      );
+
+    const client = createClient({
+      url: 'test',
+      exchanges: [exchange],
+    });
+
+    pipe(
+      client.executeRequestOperation(queryOperation),
+      onEnd(onEndSpy),
+      subscribe(result => {
+        output.push(result);
+      })
+    );
+
+    expect(output.length).toBe(1);
+
+    client.reexecuteOperation(
+      makeOperation('teardown', queryOperation, queryOperation.context)
+    );
+
+    expect(onEndSpy).toHaveBeenCalledTimes(1);
+    expect(output.length).toBe(1);
+    expect(output[0]).toHaveProperty('stale', false);
   });
 });
 

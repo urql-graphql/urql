@@ -629,6 +629,8 @@ export const Client: new (opts: ClientOptions) => Client = function Client(
                   operations.source,
                   filter(op => op.key === operation.key),
                   take(1),
+                  // A teardown ends the source, so the result isn't marked as stale
+                  filter(op => op.kind !== 'teardown'),
                   map(() => {
                     result.stale = true;
                     return result;
