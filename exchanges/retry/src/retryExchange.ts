@@ -84,6 +84,10 @@ interface RetryState {
   delay: number | null;
 }
 
+// Each retry object carried in an operation context points to the same set of
+// per-exchange retry states for that operation.
+const retryStates = new WeakMap<RetryState, WeakMap<object, RetryState>>();
+
 /** Exchange factory that retries failed operations.
  *
  * @param options - A {@link RetriesExchangeOptions} configuration object.
@@ -116,18 +120,29 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
   const RANDOM_DELAY =
     options.randomDelay != null ? !!options.randomDelay : true;
 
-  return ({ forward, dispatchDebug }) =>
-    operations$ => {
+  return ({ forward, dispatchDebug }) => {
+    const exchange = {};
+    const getRetryState = (retry: RetryState | undefined) => {
+      const states = retry && retryStates.get(retry);
+      return states ? states.get(exchange) : retry;
+    };
+
+    return operations$ => {
       const { source: retry$, next: nextRetryOperation } =
         makeSubject<Operation>();
 
       const retryWithBackoff$ = pipe(
         retry$,
         mergeMap((operation: Operation) => {
-          const retry: RetryState = operation.context.retry || {
+          const previousRetry: RetryState | undefined = operation.context.retry;
+          const retry = getRetryState(previousRetry) || {
             count: 0,
             delay: null,
           };
+          const states =
+            (previousRetry && retryStates.get(previousRetry)) || new WeakMap();
+          states.set(exchange, retry);
+          retryStates.set(retry, states);
 
           const retryCount = ++retry.count;
           let delayAmount = retry.delay || MIN_DELAY;
@@ -191,7 +206,7 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
         merge([operations$, retryWithBackoff$]),
         forward,
         filter(res => {
-          const retry = res.operation.context.retry as RetryState | undefined;
+          const retry = getRetryState(res.operation.context.retry);
           // Only retry if the error passes the conditional retryIf function (if passed)
           // or if the error contains a networkError
           if (
@@ -200,8 +215,10 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
               ? !retryIf(res.error, res.operation)
               : !retryWith && !res.error.networkError)
           ) {
-            // Reset the delay state for a successful operation
-            if (retry) {
+            // Reset this exchange's state when the result does not trigger a retry.
+            // Never reset a retry object this exchange hasn't registered, since it may
+            // belong to another retryExchange (e.g. a second copy of this module).
+            if (retry && retryStates.has(retry)) {
               retry.count = 0;
               retry.delay = null;
             }
@@ -233,4 +250,5 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
         })
       );
     };
+  };
 };

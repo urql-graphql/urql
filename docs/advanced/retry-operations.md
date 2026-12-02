@@ -90,6 +90,11 @@ const client = new Client({
 In the above example we'll retry when we have `graphQLErrors` or a `networkError`, we can go
 more granular and check for certain errors in `graphQLErrors`.
 
+Use a single `retryExchange` with a combined `retryIf` predicate when multiple error types
+should share the same attempt limit and backoff schedule. Stacked `retryExchange`s each track
+their own attempts, so if an error matches more than one exchange's `retryIf`, their retries add
+up (the inner exchange retries until its limit, then the outer one does).
+
 ## Failover / Fallback
 
 In case of a network error, e.g., when part the infrastructure is down, but a fallback GraphQL endpoint is available, e.g., from a different provider on a different domain, the `retryWith` option allows for client-side failover. This could also be used in case of a `graphQLError`, for example, when APIs are deployed via a windowing strategy, i.e., a newer version at URL X, while an older one remains at Y.
