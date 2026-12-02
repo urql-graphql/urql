@@ -4,7 +4,7 @@
   "commit": false,
   "access": "public",
   "baseBranch": "main",
-  "updateInternalDependencies": "minor",
+  "updateInternalDependencies": "patch",
   "snapshot": {
     "prereleaseTemplate": "{tag}-{commit}",
     "useCalculatedVersion": true

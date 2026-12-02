@@ -1,5 +1,4 @@
 const { config } = require('dotenv');
-const { getInfo } = require('@changesets/get-github-info');
 
 config();
 
@@ -7,6 +6,17 @@ const REPO = 'urql-graphql/urql';
 const SEE_LINE = /^See:\s*(.*)/i;
 const TRAILING_CHAR = /[.;:]$/g;
 const listFormatter = new Intl.ListFormat('en-US');
+
+const getGitHubCommitInfo = async commit => {
+  const { getCommitInfo } = await import('@changesets/get-github-info');
+  const info = await getCommitInfo({ repo: REPO, commit });
+  if (!info) {
+    console.warn(
+      `[changelog] No GitHub info for commit ${commit}; omitting attribution.`
+    );
+  }
+  return info;
+};
 
 const getSummaryLines = cs => {
   let lines = cs.summary.trim().split(/\r?\n/);
@@ -22,10 +32,7 @@ const getSummaryLines = cs => {
 
 /** Creates a "(See X)" string from a template */
 const templateSeeRef = links => {
-  const humanReadableLinks = links.filter(Boolean).map(link => {
-    if (typeof link === 'string') return link;
-    return link.pull || link.commit;
-  });
+  const humanReadableLinks = [...new Set(links.filter(Boolean))];
 
   const size = humanReadableLinks.length;
   if (size === 0) return '';
@@ -49,12 +56,8 @@ const changelogFunctions = {
           return (match && match[1].trim()) || undefined;
         }
 
-        const { links } = await getInfo({
-          repo: REPO,
-          commit: cs.commit,
-        });
-
-        return links;
+        const info = await getGitHubCommitInfo(cs.commit);
+        return info?.pull?.markdownLink || info?.commit.markdownLink;
       })
     );
 
@@ -83,14 +86,10 @@ const changelogFunctions = {
     const [firstLine, ...futureLines] = lines;
 
     if (changeset.commit && !pull) {
-      const { links } = await getInfo({
-        repo: REPO,
-        commit: changeset.commit,
-      });
-
-      pull = links.pull || undefined;
-      commit = links.commit || undefined;
-      user = links.user || undefined;
+      const info = await getGitHubCommitInfo(changeset.commit);
+      pull = info?.pull?.markdownLink;
+      commit = info?.commit.markdownLink;
+      user = info?.author?.markdownLink;
     }
 
     let annotation = '';
@@ -103,10 +102,7 @@ const changelogFunctions = {
       str += `\n${futureLines.map(l => `  ${l}`).join('\n')}`;
     }
 
-    const endsWithParagraph = /(?<=(?:[!;?.]|```) *)$/g;
-    if (user && !endsWithParagraph) {
-      str += `, by ${user}`;
-    } else {
+    if (user) {
       str += `\nSubmitted by ${user}`;
     }
 
