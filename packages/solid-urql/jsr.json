@@ -6,6 +6,7 @@
   },
   "exclude": [
     "node_modules",
+    "src/test-utils.ts",
     "cypress",
     "**/*.test.*",
     "**/*.spec.*",

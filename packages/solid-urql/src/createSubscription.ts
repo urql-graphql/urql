@@ -1,4 +1,4 @@
-import { type MaybeAccessor, asAccessor } from './utils';
+import { type MaybeAccessor, asAccessor, updateData } from './utils';
 import {
   type AnyVariables,
   type DocumentInput,
@@ -9,14 +9,7 @@ import {
   createRequest,
 } from '@urql/core';
 import { useClient } from './context';
-import { createStore, produce, reconcile } from 'solid-js/store';
-import {
-  batch,
-  createComputed,
-  createSignal,
-  onCleanup,
-  untrack,
-} from 'solid-js';
+import { createEffect, createSignal, createStore, untrack } from 'solid-js';
 import { type Source, onEnd, pipe, subscribe } from 'wonka';
 
 /** Triggers {@link createSubscription} to re-execute a GraphQL subscription operation.
@@ -219,94 +212,97 @@ export const createSubscription = <
 
   const client = useClient();
 
-  const request = createRequest(args.query, getVariables() as Variables);
-  const operation = client.createRequestOperation(
-    'subscription',
-    request,
-    getContext()
-  );
-  const initialState: CreateSubscriptionState<Result, Variables> = {
-    operation,
-    fetching: false,
-    data: undefined,
-    error: undefined,
-    extensions: undefined,
-    stale: false,
+  const execute = (
+    opts?: Partial<OperationContext>
+  ): Execution<Data, Variables> => {
+    const context = opts ? { ...getContext(), ...opts } : getContext();
+    const request = createRequest(args.query, getVariables() as Variables);
+    return { source: client.executeSubscription(request, context) };
   };
 
-  const [source, setSource] = createSignal<
-    Source<OperationResult<Data, Variables>> | undefined
-  >(undefined, { equals: false });
+  // The subscription currently executed, or `undefined` while paused.
+  // It's recomputed when the arguments change and overwritten by `executeSubscription`.
+  const [execution, setExecution] = createSignal<
+    Execution<Data, Variables> | undefined
+  >(() => (getPause() === true ? undefined : execute()), { equals: false });
+
+  // The initial state is a snapshot of the arguments on creation.
+  const initialState = untrack(
+    (): CreateSubscriptionState<Result, Variables> => {
+      const request = createRequest(args.query, getVariables() as Variables);
+      return {
+        operation: client.createRequestOperation(
+          'subscription',
+          request,
+          getContext()
+        ),
+        fetching: getPause() !== true,
+        data: undefined,
+        error: undefined,
+        extensions: undefined,
+        stale: false,
+      };
+    }
+  );
 
   const [state, setState] =
     createStore<CreateSubscriptionState<Result, Variables>>(initialState);
 
-  createComputed(() => {
-    if (getPause() === true) {
-      setSource(undefined);
-      return;
-    }
-
-    const context = getContext();
-    const request = createRequest(args.query, getVariables() as Variables);
-    setSource(() => client.executeSubscription(request, context));
-  });
-
-  createComputed(() => {
-    const s = source();
-    if (s === undefined) {
-      setState('fetching', false);
+  createEffect(execution, current => {
+    if (current === undefined) {
+      setState(draft => {
+        draft.fetching = false;
+      });
 
       return;
     }
 
-    setState('fetching', true);
-    onCleanup(
-      pipe(
-        s,
-        onEnd(() => {
-          setState(
-            produce(draft => {
-              draft.fetching = false;
-            })
-          );
-        }),
-        subscribe(res => {
-          batch(() => {
-            if (res.data !== undefined) {
-              const newData =
-                typeof handler === 'function'
-                  ? handler(
-                      untrack(() => state.data),
-                      res.data
-                    )
-                  : (res.data as Result);
-              setState('data', reconcile(newData));
-            }
-            setState(
-              produce(draft => {
-                draft.stale = !!res.stale;
-                draft.fetching = true;
-                draft.error = res.error;
-                draft.operation = res.operation;
-                draft.extensions = res.extensions;
-              })
+    setState(draft => {
+      draft.fetching = true;
+    });
+
+    const subscription = pipe(
+      current.source,
+      onEnd(() => {
+        setState(draft => {
+          draft.fetching = false;
+        });
+      }),
+      subscribe(res => {
+        setState(draft => {
+          if (res.data !== undefined) {
+            updateData(
+              draft,
+              typeof handler === 'function'
+                ? handler(draft.data, res.data)
+                : (res.data as Result)
             );
-          });
-        })
-      ).unsubscribe
+          }
+          draft.stale = !!res.stale;
+          draft.fetching = true;
+          draft.error = res.error;
+          draft.operation = res.operation;
+          draft.extensions = res.extensions;
+        });
+      })
     );
+
+    return subscription.unsubscribe;
   });
 
-  const executeSubscription = (opts?: Partial<OperationContext>) => {
-    const context: Partial<OperationContext> = {
-      ...getContext(),
-      ...opts,
-    };
-    const request = createRequest(args.query, getVariables() as Variables);
-
-    setSource(() => client.executeSubscription(request, context));
+  const executeSubscription: CreateSubscriptionExecute = opts => {
+    setExecution(() => execute(opts));
   };
 
   return [state, executeSubscription];
+};
+
+/** A wrapper around an executed operation’s source.
+ *
+ * @remarks
+ * {@link OperationResultSource} is thenable, so it can't be returned from a
+ * Solid computation as is: Solid would wait for it like a promise.
+ */
+type Execution<Data, Variables extends AnyVariables> = {
+  source: Source<OperationResult<Data, Variables>>;
 };
