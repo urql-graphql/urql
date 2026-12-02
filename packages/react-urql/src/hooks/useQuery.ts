@@ -325,6 +325,14 @@ export function useQuery<
     [cache, request]
   );
 
+  // Reading a snapshot subscribes to the source, which may dispatch the
+  // operation and send results to its other subscribers, so it must only
+  // happen once per source, rather than on every render
+  const snapshot = React.useMemo(
+    () => deferDispatch(() => getSnapshot(source, suspense)),
+    [getSnapshot, source, suspense]
+  );
+
   const deps = [
     client,
     request,
@@ -334,38 +342,52 @@ export function useQuery<
   ] as const;
 
   const [state, setState] = React.useState(
-    () =>
-      [
-        source,
-        computeNextState(
-          initialState,
-          deferDispatch(() => getSnapshot(source, suspense))
-        ),
-        deps,
-      ] as const
+    () => [source, computeNextState(initialState, snapshot), deps] as const
   );
 
-  let currentResult = state[1];
-  if (source !== state[0] && hasDepsChanged(state[2], deps)) {
-    setState([
-      source,
-      (currentResult = computeNextState(
-        state[1],
-        deferDispatch(() => getSnapshot(source, suspense))
-      )),
-      deps,
-    ]);
-  }
+  // When the inputs change, the state for the new source is derived during
+  // render and stored by the next update. It isn't stored with a render-phase
+  // update, since React 18 drops those when it rebases skipped lower-priority
+  // updates, and would then re-run them on every render (See #3933)
+  const isStale = source !== state[0] && hasDepsChanged(state[2], deps);
+  const currentResult = React.useMemo(
+    () => (isStale ? computeNextState(state[1], snapshot) : state[1]),
+    [isStale, state[1], snapshot]
+  );
+
+  const currentState: typeof state = isStale
+    ? [source, currentResult, deps]
+    : state;
+
+  // Applies the derived state to the state that an update is based on
+  const deriveState = (prevState: typeof state): typeof state =>
+    prevState === state
+      ? currentState
+      : source !== prevState[0] && hasDepsChanged(prevState[2], deps)
+        ? [source, computeNextState(prevState[1], snapshot), deps]
+        : prevState;
 
   React.useEffect(() => {
-    const source = state[0];
-    const request = state[2][1];
+    const source = currentState[0];
+    const request = currentState[2][1];
 
     let hasResult = false;
+    let isCurrent = true;
+
+    // Dispatches may be deferred until after this effect is cleaned up, and
+    // are then for outdated inputs. This is checked when the update is handed
+    // to React, not inside the updater, since React may replay updates that
+    // it already queued after this effect has been cleaned up
+    const dispatchResult = (
+      update: (prevState: typeof state) => typeof state
+    ) => {
+      if (isCurrent) setState(update);
+    };
 
     const updateResult = (result: Partial<UseQueryState<Data, Variables>>) => {
       hasResult = true;
-      deferDispatch(setState, state => {
+      deferDispatch(dispatchResult, prevState => {
+        const state = deriveState(prevState);
         const nextResult = computeNextState(state[1], result);
         return state[1] !== nextResult
           ? [state[0], nextResult, state[2]]
@@ -385,13 +407,17 @@ export function useQuery<
       if (!hasResult) updateResult({ fetching: true });
 
       return () => {
+        isCurrent = false;
         cache.dispose(request.key);
         subscription.unsubscribe();
       };
     } else {
       updateResult({ fetching: false });
+      return () => {
+        isCurrent = false;
+      };
     }
-  }, [cache, state[0], state[2][1]]);
+  }, [cache, currentState[0], currentState[2][1]]);
 
   const executeQuery = React.useCallback(
     (opts?: Partial<OperationContext>) => {
@@ -410,7 +436,7 @@ export function useQuery<
               })
             )
           : client.executeQuery(request, context);
-        return [source, state[1], deps];
+        return [source, deriveState(state)[1], deps];
       });
     },
     [
@@ -418,6 +444,7 @@ export function useQuery<
       cache,
       request,
       suspense,
+      snapshot,
       args.requestPolicy,
       args.context,
       args.pause,
