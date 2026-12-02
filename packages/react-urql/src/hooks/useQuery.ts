@@ -181,6 +181,10 @@ const isSuspense = (client: Client, context?: Partial<OperationContext>) =>
     ? !!context.suspense
     : client.suspense;
 
+// Allow for React 18's 500ms nested fallback throttle plus time for
+// concurrent rendering and passive effects before releasing an abandoned query.
+const SUSPENSE_RELEASE_DELAY = 2000;
+
 /** Hook to run a GraphQL query and get updated GraphQL results.
  *
  * @param args - a {@link UseQueryArgs} object, to pass a `query`, `variables`, and options.
@@ -261,18 +265,21 @@ export function useQuery<
 
       let result = cache.get(request.key);
       if (!result) {
-        let resolve: (value: unknown) => void;
+        let resolve: ((value: unknown) => void) | undefined;
         let promise: Promise<unknown> | void;
+        let untrackSubscription: (() => void) | undefined;
+        let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
         const subscription = pipe(
           source,
-          takeWhile(
-            () =>
-              (suspense && !resolve) ||
-              !result ||
-              ('hasNext' in result && result.hasNext)
+          takeWhile(() =>
+            suspense
+              ? releaseTimer === undefined
+              : !result || ('hasNext' in result && result.hasNext)
           ),
           onEnd(() => {
+            if (untrackSubscription) untrackSubscription();
+            if (releaseTimer !== undefined) clearTimeout(releaseTimer);
             // A torn-down source never resolves its promise, so evict and
             // resolve it to let React retry the render
             if (promise && !result) {
@@ -284,7 +291,29 @@ export function useQuery<
           }),
           subscribe(_result => {
             result = _result;
-            if (resolve) resolve(result);
+            if (resolve) {
+              // Only hand off after the render promise has a result.
+              untrackSubscription = cache.trackSuspenseSubscription(
+                request.key,
+                subscription.unsubscribe
+              );
+              resolve(result);
+              resolve = undefined;
+            }
+            if (
+              promise &&
+              releaseTimer === undefined &&
+              !_result.stale &&
+              !_result.hasNext
+            ) {
+              releaseTimer = setTimeout(
+                subscription.unsubscribe,
+                SUSPENSE_RELEASE_DELAY
+              );
+              if (typeof releaseTimer === 'object' && releaseTimer.unref) {
+                releaseTimer.unref();
+              }
+            }
           })
         );
 
@@ -403,6 +432,9 @@ export function useQuery<
         }),
         subscribe(updateResult)
       );
+
+      // The committed subscription now keeps the shared operation active.
+      if (suspense) cache.releaseSuspenseSubscriptions(request.key);
 
       if (!hasResult) updateResult({ fetching: true });
 

@@ -8,6 +8,8 @@ interface Cache {
   set(key: number, value: CacheEntry): void;
   clear(key: number): void;
   dispose(key: number): void;
+  trackSuspenseSubscription(key: number, release: () => void): () => void;
+  releaseSuspenseSubscriptions(key: number): void;
 }
 
 interface ClientWithCache extends Client {
@@ -18,6 +20,7 @@ export const getCacheForClient = (client: Client): Cache => {
   if (!(client as ClientWithCache)._react) {
     const reclaim = new Set();
     const map = new Map<number, CacheEntry>();
+    const suspenseSubscriptions = new Map<number, Set<() => void>>();
 
     if (client.operations$ /* not available in mocks */) {
       pipe(
@@ -45,6 +48,22 @@ export const getCacheForClient = (client: Client): Cache => {
       },
       dispose(key) {
         reclaim.add(key);
+      },
+      trackSuspenseSubscription(key, release) {
+        let subscriptions = suspenseSubscriptions.get(key);
+        if (!subscriptions) {
+          subscriptions = new Set();
+          suspenseSubscriptions.set(key, subscriptions);
+        }
+        subscriptions.add(release);
+        return () => {
+          subscriptions.delete(release);
+          if (!subscriptions.size) suspenseSubscriptions.delete(key);
+        };
+      },
+      releaseSuspenseSubscriptions(key) {
+        const subscriptions = suspenseSubscriptions.get(key);
+        if (subscriptions) subscriptions.forEach(release => release());
       },
     };
   }
