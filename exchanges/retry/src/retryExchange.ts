@@ -3,6 +3,7 @@ import {
   pipe,
   merge,
   filter,
+  map,
   fromValue,
   debounce,
   mergeMap,
@@ -87,6 +88,9 @@ interface RetryState {
 // Each retry object carried in an operation context points to the same set of
 // per-exchange retry states for that operation.
 const retryStates = new WeakMap<RetryState, WeakMap<object, RetryState>>();
+// Copies of this module use the same context key to identify a retry attempt.
+const retryAttemptKey = '@urql/exchange-retry/attempt';
+const exhaustedAttempts = new WeakMap<RetryState, WeakSet<object>>();
 
 /** Exchange factory that retries failed operations.
  *
@@ -130,6 +134,22 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
     return operations$ => {
       const { source: retry$, next: nextRetryOperation } =
         makeSubject<Operation>();
+
+      const incomingOperations$ = pipe(
+        operations$,
+        map(operation => {
+          const retry: RetryState | undefined = operation.context.retry;
+          const attempt: object | undefined =
+            operation.context[retryAttemptKey];
+          const attempts = retry && exhaustedAttempts.get(retry);
+          return retry && attempts && attempts.has(attempt || retry)
+            ? makeOperation(operation.kind, operation, {
+                retry: undefined,
+                [retryAttemptKey]: undefined,
+              })
+            : operation;
+        })
+      );
 
       const retryWithBackoff$ = pipe(
         retry$,
@@ -193,6 +213,8 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
               makeOperation(operation.kind, operation, {
                 ...operation.context,
                 retry,
+                // A live retry gets a new identity even if its carrier is reused.
+                [retryAttemptKey]: {},
               })
             ),
             debounce(() => delayAmount),
@@ -203,10 +225,12 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
       );
 
       return pipe(
-        merge([operations$, retryWithBackoff$]),
+        merge([incomingOperations$, retryWithBackoff$]),
         forward,
         filter(res => {
-          const retry = getRetryState(res.operation.context.retry);
+          const previousRetry: RetryState | undefined =
+            res.operation.context.retry;
+          const retry = getRetryState(previousRetry);
           // Only retry if the error passes the conditional retryIf function (if passed)
           // or if the error contains a networkError
           if (
@@ -237,6 +261,19 @@ export const retryExchange = (options: RetryExchangeOptions = {}): Exchange => {
             // Exclude operations that have been retried more than the specified max
             nextRetryOperation(operation);
             return false;
+          }
+
+          if (previousRetry && typeof previousRetry.count === 'number') {
+            const attempt: object | undefined =
+              res.operation.context[retryAttemptKey];
+            let attempts = exhaustedAttempts.get(previousRetry);
+            if (!attempts) {
+              attempts = new WeakSet();
+              exhaustedAttempts.set(previousRetry, attempts);
+            }
+            // An operation can arrive with a supplied retry state and exhaust
+            // before any exchange has dispatched a retry for it.
+            attempts.add(attempt || previousRetry);
           }
 
           dispatchDebug({
