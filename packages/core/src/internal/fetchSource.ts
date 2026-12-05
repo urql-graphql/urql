@@ -63,7 +63,12 @@ async function* streamBody(
     try {
       while (!(result = await reader.read()).done) yield result.value;
     } finally {
-      reader.cancel();
+      const cancellation = reader.cancel();
+      if (cancellation) {
+        cancellation.catch(() => {
+          // A reader that has already errored also rejects cancellation.
+        });
+      }
     }
   }
 }
@@ -264,15 +269,37 @@ export function makeFetchSource(
   url: string,
   fetchOptions: RequestInit
 ): Source<OperationResult> {
-  let abortController: AbortController | void;
-  if (typeof AbortController !== 'undefined') {
-    fetchOptions.signal = (abortController = new AbortController()).signal;
-  }
-  return pipe(
-    fromAsyncIterable(fetchOperation(operation, url, fetchOptions)),
+  const signal = fetchOptions.signal;
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const forwardAbort =
+    controller && signal && (() => controller.abort(signal.reason));
+  const source = pipe(
+    fromAsyncIterable(
+      fetchOperation(
+        operation,
+        url,
+        controller
+          ? { ...fetchOptions, signal: controller.signal }
+          : fetchOptions
+      )
+    ),
     filter((result): result is OperationResult => !!result),
     onEnd(() => {
-      if (abortController) abortController.abort();
+      if (signal && forwardAbort) {
+        signal.removeEventListener('abort', forwardAbort);
+      }
+      if (controller) controller.abort();
     })
   );
+
+  if (!signal || !forwardAbort) return source;
+  return sink => {
+    if (signal.aborted) {
+      forwardAbort();
+    } else {
+      signal.addEventListener('abort', forwardAbort);
+    }
+    source(sink);
+  };
 }
