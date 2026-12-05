@@ -85,6 +85,44 @@ it('adds the auth header correctly', async () => {
   });
 });
 
+it.each([
+  ['a Headers instance', () => new Headers({ 'x-test': 'true' })],
+  ['an Array', () => [['x-test', 'true']]],
+])(
+  'keeps existing headers passed as %s when appending headers',
+  async (_name, makeHeaders) => {
+    const { exchangeArgs } = makeExchangeArgs();
+    const operation = makeOperation(queryOperation.kind, queryOperation, {
+      ...queryOperation.context,
+      fetchOptions: { headers: makeHeaders() as HeadersInit },
+    });
+
+    const res = await pipe(
+      fromValue(operation),
+      authExchange(async utils => ({
+        addAuthToOperation(operation) {
+          return utils.appendHeaders(operation, {
+            Authorization: 'my-token',
+          });
+        },
+        didAuthError: () => false,
+        async refreshAuth() {
+          /*noop*/
+        },
+      }))(exchangeArgs),
+      take(1),
+      toPromise
+    );
+
+    expect(res.operation.context.fetchOptions).toEqual({
+      headers: {
+        'x-test': 'true',
+        Authorization: 'my-token',
+      },
+    });
+  }
+);
+
 it('adds the auth header correctly when intialized asynchronously', async () => {
   const { exchangeArgs } = makeExchangeArgs();
 
