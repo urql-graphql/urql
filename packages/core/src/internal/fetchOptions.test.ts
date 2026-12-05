@@ -191,6 +191,27 @@ describe('makeFetchOptions', () => {
     `);
   });
 
+  it('normalizes the casing of Array headers init names', () => {
+    const operation = makeOperation(queryOperation.kind, queryOperation, {
+      ...queryOperation.context,
+      fetchOptions: {
+        headers: [
+          ['Accept', 'application/json'],
+          ['Content-Type', 'application/json'],
+          ['X-Test', 'a'],
+          ['x-test', 'b'],
+        ],
+      },
+    });
+    const body = makeFetchBody(operation);
+
+    expect(makeFetchOptions(operation, body).headers).toEqual({
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'x-test': 'a,b',
+    });
+  });
+
   it('creates a GET request when preferred for query operations', () => {
     const operation = makeOperation(queryOperation.kind, queryOperation, {
       ...queryOperation.context,
