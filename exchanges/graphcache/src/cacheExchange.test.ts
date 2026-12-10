@@ -2326,13 +2326,15 @@ describe('optimistic updates', () => {
 
     expect(updates.Mutation.deleteAuthor).toHaveBeenCalledTimes(2);
     expect(response).toHaveBeenCalledTimes(2);
-    expect(result).toHaveBeenCalledTimes(2);
+    // The mocked reexecute reads the cache synchronously, before the reexecuting operations are
+    // updated, so its refetch is blocked and the query's last result is delivered again
+    expect(result).toHaveBeenCalledTimes(3);
     expect(reexec).toHaveBeenCalledTimes(2);
     expect(reexec.mock.calls[1][0]).toMatchObject(opOne);
 
     next(opOne);
     vi.runAllTimers();
-    expect(result).toHaveBeenCalledTimes(3);
+    expect(result).toHaveBeenCalledTimes(4);
   });
 
   // See https://github.com/urql-graphql/urql/issues/3254
@@ -2549,14 +2551,16 @@ describe('mutation updates', () => {
     vi.runAllTimers();
 
     expect(response).toHaveBeenCalledTimes(2);
-    expect(result).toHaveBeenCalledTimes(2);
+    // The mocked reexecute reads the cache synchronously, before the reexecuting operations are
+    // updated, so its refetch is blocked and the query's last result is delivered again
+    expect(result).toHaveBeenCalledTimes(3);
     expect(reexec).toHaveBeenCalledTimes(1);
 
     next(opOne);
     vi.runAllTimers();
     expect(response).toHaveBeenCalledTimes(3);
-    expect(result).toHaveBeenCalledTimes(3);
-    expect(result.mock.calls[1][0].data).toEqual({
+    expect(result).toHaveBeenCalledTimes(4);
+    expect(result.mock.calls[2][0].data).toEqual({
       addAuthor: {
         id: '2',
         name: 'Author 2',
@@ -5415,5 +5419,272 @@ describe('queries re-executed after a result without data (#3945)', () => {
     subSlow.unsubscribe();
     sub.unsubscribe();
     sub2.unsubscribe();
+  });
+
+  const relinkQuery = (name: string) => gql`
+    query ${name} {
+      ${name.toLowerCase()}
+      banner {
+        id
+      }
+    }
+  `;
+
+  // Relinks `Query.banner` to a banner without a `text` field, which causes a cache miss for the
+  // banner query. The banner query's refetch is blocked, since the relinking query caused it
+  const relinkData = (name: string) => ({
+    [name.toLowerCase()]: true,
+    banner: { __typename: 'Banner', id: name },
+  });
+
+  const bannerData = (id: string, text: string) => ({
+    banner: { __typename: 'Banner', id, text },
+  });
+
+  // Network exchange that only responds when `respond` is called with a request's index
+  const makeManualNetwork = () => {
+    const requests: Operation[] = [];
+    const { source, next } = makeSubject<OperationResult>();
+    const exchange: Exchange = () => ops$ =>
+      merge([
+        source,
+        pipe(
+          ops$,
+          filter(op => op.kind !== 'teardown'),
+          tap(op => requests.push(op)),
+          filter(() => false)
+        ) as Source<any>,
+      ]);
+    const respond = (index: number, data: any, hasNext = false) =>
+      next({ operation: requests[index], data, stale: false, hasNext });
+    const names = () => requests.map(op => getOperationName(op.query));
+    return { exchange, respond, names };
+  };
+
+  it('does not deduplicate executions of a query whose refetch is blocked', async () => {
+    vi.useFakeTimers();
+
+    const { client, onRequest } = setup(operation => {
+      const name = getOperationName(operation.query)!;
+      return {
+        data: name === 'Banner' ? bannerData('1', 'text') : relinkData(name),
+      };
+    });
+
+    const first: OperationResult[] = [];
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => first.push(result))
+    );
+    await vi.advanceTimersByTimeAsync(5);
+
+    const subR = pipe(
+      client.query(relinkQuery('R'), {}),
+      subscribe(() => {})
+    );
+    await vi.advanceTimersByTimeAsync(5);
+    const subR2 = pipe(
+      client.query(relinkQuery('R2'), {}),
+      subscribe(() => {})
+    );
+    await vi.advanceTimersByTimeAsync(5);
+    expect(onRequest).toHaveBeenCalledTimes(3);
+
+    // The query's data is outdated, so it stays stale
+    expect(first[first.length - 1]).toMatchObject({
+      stale: true,
+      data: { banner: { id: '1', text: 'text' } },
+    });
+
+    // Executing the query again is forwarded and settles
+    const promise = client
+      .query(bannerQuery, {}, { requestPolicy: 'network-only' })
+      .toPromise();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(onRequest).toHaveBeenCalledTimes(4);
+    expect(await promise).toMatchObject({
+      stale: false,
+      data: { banner: { id: '1', text: 'text' } },
+    });
+
+    sub.unsubscribe();
+    subR.unsubscribe();
+    subR2.unsubscribe();
+  });
+
+  it('allows the result operation of a blocked refetch to be reexecuted', async () => {
+    vi.useFakeTimers();
+    const { exchange, respond, names } = makeManualNetwork();
+    const client = createClient({
+      url: 'http://0.0.0.0',
+      exchanges: [cacheExchange(), exchange],
+    });
+
+    let last: OperationResult | undefined;
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => (last = result))
+    );
+    respond(0, bannerData('1', 'text'));
+    const subR = pipe(
+      client.query(relinkQuery('R'), {}),
+      subscribe(() => {})
+    );
+    respond(1, relinkData('R'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(names()).toEqual(['Banner', 'R']);
+
+    client.reexecuteOperation(last!.operation);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(names()).toEqual(['Banner', 'R', 'Banner']);
+
+    sub.unsubscribe();
+    subR.unsubscribe();
+  });
+
+  it('does not deliver the last result again while a request is in flight', async () => {
+    vi.useFakeTimers();
+    const { exchange, respond, names } = makeManualNetwork();
+    const client = createClient({
+      url: 'http://0.0.0.0',
+      exchanges: [cacheExchange(), exchange],
+    });
+
+    const results: OperationResult[] = [];
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => results.push(result))
+    );
+    respond(0, bannerData('1', 'text'));
+
+    const subR = pipe(
+      client.query(relinkQuery('R'), {}),
+      subscribe(() => {})
+    );
+    const subReload = pipe(
+      client.query(bannerQuery, {}, { requestPolicy: 'network-only' }),
+      subscribe(() => {})
+    );
+    expect(names()).toEqual(['Banner', 'R', 'Banner']);
+    const count = results.length;
+
+    // The blocked refetch is answered by the in-flight request instead
+    respond(1, relinkData('R'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(results.length).toBe(count);
+
+    respond(2, bannerData('1', 'reloaded'));
+    expect(results[results.length - 1]).toMatchObject({
+      stale: false,
+      data: { banner: { text: 'reloaded' } },
+    });
+
+    [sub, subR, subReload].forEach(sub => sub.unsubscribe());
+  });
+
+  it('does not deliver an incremental result again as completed', async () => {
+    vi.useFakeTimers();
+    const { exchange, respond, names } = makeManualNetwork();
+    const client = createClient({
+      url: 'http://0.0.0.0',
+      exchanges: [cacheExchange(), exchange],
+    });
+
+    const results: OperationResult[] = [];
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => results.push(result))
+    );
+    respond(0, bannerData('1', 'text'));
+
+    // Two overlapping requests, where the first to complete marks the query as no longer in
+    // flight, while the other one is still streaming
+    const reload = () =>
+      pipe(
+        client.query(bannerQuery, {}, { requestPolicy: 'network-only' }),
+        subscribe(() => {})
+      );
+    const subA = reload();
+    const subB = reload();
+    expect(names()).toEqual(['Banner', 'Banner', 'Banner']);
+    respond(2, bannerData('2', 'text'));
+    respond(1, bannerData('3', 'text'), true);
+
+    const subR = pipe(
+      client.query(relinkQuery('R'), {}),
+      subscribe(() => {})
+    );
+    respond(3, relinkData('R'));
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(results[results.length - 1]).toMatchObject({
+      data: { banner: { id: '3' } },
+      hasNext: true,
+    });
+
+    [sub, subA, subB, subR].forEach(sub => sub.unsubscribe());
+  });
+
+  it('delivers the result of a dependent refetch once when it is answered synchronously', async () => {
+    vi.useFakeTimers();
+
+    let count = 0;
+    const network: Exchange = () => ops$ =>
+      pipe(
+        ops$,
+        filter(op => op.kind !== 'teardown'),
+        map(
+          (operation): OperationResult => ({
+            operation,
+            data:
+              operation.kind === 'mutation'
+                ? { reset: true }
+                : bannerData('1', `${++count}`),
+            stale: false,
+            hasNext: false,
+          })
+        )
+      );
+
+    const client = createClient({
+      url: 'http://0.0.0.0',
+      exchanges: [
+        cacheExchange({
+          updates: {
+            Mutation: {
+              reset: (_result, _args, cache) =>
+                cache.invalidate('Query', 'banner'),
+            },
+          },
+        }),
+        network,
+      ],
+    });
+
+    const results: OperationResult[] = [];
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => results.push(result))
+    );
+    await client
+      .mutation(
+        gql`
+          mutation Reset {
+            reset
+          }
+        `,
+        {}
+      )
+      .toPromise();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(
+      results.map(result => [result.stale, result.data.banner.text])
+    ).toEqual([
+      [false, '1'],
+      [false, '2'],
+    ]);
+
+    sub.unsubscribe();
   });
 });
