@@ -2,4 +2,4 @@
 '@urql/exchange-graphcache': patch
 ---
 
-Settle queries whose refetch Graphcache blocks to prevent refetch cycles, by delivering their last result again. Previously, they were left on `stale: true` indefinitely, and the `Client` would then deduplicate any further executions of the same query, which never resolved.
+Fix executions of a query never resolving after Graphcache blocked its refetch twice to prevent refetch cycles. Graphcache now delivers the query's last result again when it blocks its refetch, which stays `stale`, since its data may be outdated, but stops the `Client` from deduplicating further executions of the query.

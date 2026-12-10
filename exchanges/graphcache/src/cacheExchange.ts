@@ -40,6 +40,7 @@ interface OperationResultWithMeta extends Partial<OperationResult> {
   outcome: CacheOutcome;
   dependencies: Dependencies;
   hasNext: boolean;
+  blockedRefetch: boolean;
 }
 
 type Operations = Set<number>;
@@ -294,6 +295,8 @@ export const cacheExchange =
         data: result.data,
         dependencies: result.dependencies,
         hasNext: result.hasNext,
+        // This is decided upon reading, since forwarding an operation may change it
+        blockedRefetch: isBlockedRefetch(operation),
       };
     };
 
@@ -393,7 +396,7 @@ export const cacheExchange =
             res.outcome === 'miss' &&
             res.operation.context.requestPolicy !== 'cache-only' &&
             !isBlockedByOptimisticUpdate(res.dependencies) &&
-            !isBlockedRefetch(res.operation) &&
+            !res.blockedRefetch &&
             !deferRequest(res.operation)
         ),
         map(res => {
@@ -406,27 +409,43 @@ export const cacheExchange =
         })
       );
 
-      // A blocked refetch isn't followed by a newer result, so the query's last result
-      // is delivered again, which settles the query
+      // A blocked refetch isn't followed by a newer result, and the Client still awaits one,
+      // so the query's last result is delivered again. It stays stale, since its data may be
+      // outdated, but executing the query again isn't deduplicated by the Client anymore
       const blockedRefetchResult$ = pipe(
         cacheOps$,
-        filter(
-          res =>
+        filter(res => {
+          const lastResult = lastResults.get(res.operation.key);
+          return (
+            res.blockedRefetch &&
             res.outcome === 'miss' &&
             res.operation.context.requestPolicy !== 'cache-only' &&
             !isBlockedByOptimisticUpdate(res.dependencies) &&
-            isBlockedRefetch(res.operation) &&
             !inFlightOperations.has(res.operation.key) &&
-            lastResults.has(res.operation.key)
-        ),
-        map(
-          (res): OperationResult => ({
+            !!lastResult &&
+            !lastResult.hasNext
+          );
+        }),
+        map((res): OperationResult => {
+          dispatchDebug({
+            type: 'cacheMiss',
+            message:
+              'The result could not be retrieved from the cache, and its refetch was blocked to prevent a refetch cycle',
+            operation: res.operation,
+          });
+          // The operation isn't marked as a dependent reexecute, so it may be reexecuted
+          const context = { ...res.operation.context };
+          delete context._graphcacheDependent;
+          return {
             ...lastResults.get(res.operation.key)!,
-            operation: addMetadata(res.operation, { cacheOutcome: 'miss' }),
-            stale: false,
+            operation: addMetadata(
+              { ...res.operation, context },
+              { cacheOutcome: 'miss' }
+            ),
+            stale: true,
             hasNext: false,
-          })
-        )
+          };
+        })
       );
 
       // Resolve OperationResults that the cache was able to assemble completely and trigger
