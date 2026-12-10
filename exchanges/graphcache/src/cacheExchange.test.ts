@@ -5542,6 +5542,46 @@ describe('queries re-executed after a result without data (#3945)', () => {
     subR.unsubscribe();
   });
 
+  it('does not deliver the last result again while a request is in flight', async () => {
+    vi.useFakeTimers();
+    const { exchange, respond, names } = makeManualNetwork();
+    const client = createClient({
+      url: 'http://0.0.0.0',
+      exchanges: [cacheExchange(), exchange],
+    });
+
+    const results: OperationResult[] = [];
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => results.push(result))
+    );
+    respond(0, bannerData('1', 'text'));
+
+    const subR = pipe(
+      client.query(relinkQuery('R'), {}),
+      subscribe(() => {})
+    );
+    const subReload = pipe(
+      client.query(bannerQuery, {}, { requestPolicy: 'network-only' }),
+      subscribe(() => {})
+    );
+    expect(names()).toEqual(['Banner', 'R', 'Banner']);
+    const count = results.length;
+
+    // The blocked refetch is answered by the in-flight request instead
+    respond(1, relinkData('R'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(results.length).toBe(count);
+
+    respond(2, bannerData('1', 'reloaded'));
+    expect(results[results.length - 1]).toMatchObject({
+      stale: false,
+      data: { banner: { text: 'reloaded' } },
+    });
+
+    [sub, subR, subReload].forEach(sub => sub.unsubscribe());
+  });
+
   it('does not deliver an incremental result again as completed', async () => {
     vi.useFakeTimers();
     const { exchange, respond, names } = makeManualNetwork();
@@ -5639,8 +5679,11 @@ describe('queries re-executed after a result without data (#3945)', () => {
     await vi.advanceTimersByTimeAsync(1);
 
     expect(
-      results.filter(result => !result.stale && result.data.banner.text === '2')
-    ).toHaveLength(1);
+      results.map(result => [result.stale, result.data.banner.text])
+    ).toEqual([
+      [false, '1'],
+      [false, '2'],
+    ]);
 
     sub.unsubscribe();
   });

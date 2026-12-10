@@ -443,7 +443,6 @@ export const cacheExchange =
               { cacheOutcome: 'miss' }
             ),
             stale: true,
-            hasNext: false,
           };
         })
       );
