@@ -6,6 +6,9 @@ import {
   Operation,
   OperationResult,
   CombinedError,
+  makeOperation,
+  mapExchange,
+  getOperationName,
 } from '@urql/core';
 
 import {
@@ -178,8 +181,10 @@ describe('data dependencies', () => {
       `,
       variables: { id: '123' },
     });
-    expect(response).toHaveBeenCalledTimes(1);
-    expect(result).toHaveBeenCalledTimes(2);
+    // The last operation misses the cache, and isn't a reexecute caused by a cache update,
+    // so it's forwarded
+    expect(response).toHaveBeenCalledTimes(2);
+    expect(result).toHaveBeenCalledTimes(3);
 
     expect(expected).toMatchObject(result.mock.calls[0][0].data);
     expect(result.mock.calls[1][0]).toHaveProperty(
@@ -5164,5 +5169,251 @@ describe('abstract types', () => {
         },
       },
     });
+  });
+});
+
+describe('queries re-executed after a result without data (#3945)', () => {
+  const bannerQuery = gql`
+    query Banner {
+      banner {
+        id
+        text
+      }
+    }
+  `;
+
+  const bannerSchema = minifyIntrospectionQuery(
+    introspectionFromSchema(
+      buildSchema(`
+        type Banner { id: ID! text: String }
+        type Query { banner: Banner other: Banner }
+      `)
+    )
+  );
+
+  type MakeResult = (operation: Operation) => Partial<OperationResult>;
+
+  const setup = (
+    makeResult: MakeResult,
+    {
+      before = [],
+      opts,
+      latency = () => 1,
+    }: {
+      before?: Exchange[];
+      opts?: Parameters<typeof cacheExchange>[0];
+      latency?: (operation: Operation) => number;
+    } = {}
+  ) => {
+    const onRequest = vi.fn();
+    const network: Exchange = () => ops$ =>
+      pipe(
+        ops$,
+        filter(op => op.kind !== 'teardown'),
+        tap(onRequest),
+        mergeMap(operation =>
+          pipe(
+            fromValue({
+              operation,
+              stale: false,
+              hasNext: false,
+              ...makeResult(operation),
+            } as OperationResult),
+            delay(latency(operation))
+          )
+        )
+      );
+    const client = createClient({
+      url: 'http://0.0.0.0',
+      exchanges: [...before, cacheExchange(opts), network],
+    });
+    return { client, onRequest };
+  };
+
+  const rootFieldError: MakeResult = () => ({
+    data: { banner: null },
+    error: new CombinedError({
+      graphQLErrors: [{ message: 'boom', path: ['banner'] }],
+    }),
+  });
+
+  const nestedFieldError: MakeResult = () => ({
+    data: { banner: { __typename: 'Banner', id: '1', text: null } },
+    error: new CombinedError({
+      graphQLErrors: [{ message: 'boom', path: ['banner', 'text'] }],
+    }),
+  });
+
+  const networkError: MakeResult = () => ({
+    data: undefined,
+    error: new CombinedError({ networkError: new Error('down') }),
+  });
+
+  it.each([
+    ['an error on the root field', rootFieldError],
+    ['an error on a nested field', nestedFieldError],
+    ['a network error', networkError],
+  ])(
+    'resolves a second consumer when the first result had %s',
+    (_, makeResult) => {
+      vi.useFakeTimers();
+      const { client, onRequest } = setup(makeResult);
+      const first: OperationResult[] = [];
+      const second: OperationResult[] = [];
+
+      const sub = pipe(
+        client.query(bannerQuery, {}),
+        subscribe(result => first.push(result))
+      );
+      vi.runAllTimers();
+      expect(first).toMatchObject([{ stale: false }]);
+
+      // A second consumer subscribes while the first one is still active
+      const sub2 = pipe(
+        client.query(bannerQuery, {}),
+        subscribe(result => second.push(result))
+      );
+      vi.runAllTimers();
+
+      expect(onRequest).toHaveBeenCalledTimes(2);
+      expect(second[second.length - 1]).toMatchObject({ stale: false });
+      expect(second[second.length - 1].error).toBeDefined();
+      expect(first[first.length - 1]).toMatchObject({ stale: false });
+
+      sub.unsubscribe();
+      sub2.unsubscribe();
+    }
+  );
+
+  it.each([
+    ['no exchange', []],
+    [
+      'an exchange that copies operations',
+      [
+        mapExchange({
+          onOperation: op => makeOperation(op.kind, op, { ...op.context }),
+        }),
+      ],
+    ],
+  ])(
+    'prevents refetch cycles of dependent queries with %s before the cache',
+    async (_, before) => {
+      vi.useFakeTimers();
+
+      const queryA = gql`
+        query A {
+          todo {
+            id
+            author {
+              id
+              name
+            }
+          }
+        }
+      `;
+
+      const queryB = gql`
+        query B {
+          todo {
+            id
+            author {
+              id
+              email
+            }
+          }
+        }
+      `;
+
+      // Every response links the todo to a new author, so each result causes a cache miss
+      // for the other query
+      let id = 0;
+      const { client, onRequest } = setup(
+        operation => ({
+          data: {
+            __typename: 'Query',
+            todo: {
+              __typename: 'Todo',
+              id: 'todo',
+              author:
+                getOperationName(operation.query) === 'A'
+                  ? { __typename: 'Author', id: `${++id}`, name: 'name' }
+                  : { __typename: 'Author', id: `${++id}`, email: 'email' },
+            },
+          },
+        }),
+        { before: before as Exchange[] }
+      );
+
+      const subA = pipe(
+        client.query(queryA, {}),
+        subscribe(() => {})
+      );
+      const subB = pipe(
+        client.query(queryB, {}),
+        subscribe(() => {})
+      );
+      for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(2);
+
+      expect(onRequest).toHaveBeenCalledTimes(2);
+
+      subA.unsubscribe();
+      subB.unsubscribe();
+    }
+  );
+
+  it('settles a second consumer of a partial result while another query is in flight', () => {
+    vi.useFakeTimers();
+
+    const slowQuery = gql`
+      query Slow {
+        other {
+          id
+        }
+      }
+    `;
+
+    const { client } = setup(
+      operation =>
+        getOperationName(operation.query) === 'Slow'
+          ? {
+              data: {
+                __typename: 'Query',
+                other: { __typename: 'Banner', id: '2' },
+              },
+            }
+          : nestedFieldError(operation),
+      {
+        opts: { schema: bannerSchema },
+        latency: operation =>
+          getOperationName(operation.query) === 'Slow' ? 100 : 1,
+      }
+    );
+
+    const second: OperationResult[] = [];
+    const subSlow = pipe(
+      client.query(slowQuery, {}),
+      subscribe(() => {})
+    );
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(() => {})
+    );
+    vi.advanceTimersByTime(10);
+
+    // The slow query keeps the banner query's layer around, although its request completed
+    const sub2 = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => second.push(result))
+    );
+    vi.runAllTimers();
+
+    expect(second[second.length - 1]).toMatchObject({
+      stale: false,
+      operation: { context: { meta: { cacheOutcome: 'partial' } } },
+    });
+
+    subSlow.unsubscribe();
+    sub.unsubscribe();
+    sub2.unsubscribe();
   });
 });

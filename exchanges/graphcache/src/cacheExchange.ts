@@ -32,7 +32,6 @@ import {
   noopDataState,
   hydrateData,
   reserveLayer,
-  hasLayer,
 } from './store/data';
 
 interface OperationResultWithMeta extends Partial<OperationResult> {
@@ -144,7 +143,13 @@ export const cacheExchange =
               requestedRefetch.delete(key);
               policy = 'cache-and-network';
             }
-            const reexecute = toRequestPolicy(op, policy);
+            // Reexecutes of dependent queries are marked, since they may form refetch cycles.
+            // The marker is kept on the context, since exchanges may copy operations
+            const reexecute = makeOperation(op.kind, op, {
+              ...op.context,
+              requestPolicy: policy,
+              _graphcacheDependent: true,
+            });
             // Subscription results may update a query repeatedly while its request is in-flight,
             // so any request they cause is deferred until the in-flight request completes
             if (
@@ -378,7 +383,12 @@ export const cacheExchange =
             res.outcome === 'miss' &&
             res.operation.context.requestPolicy !== 'cache-only' &&
             !isBlockedByOptimisticUpdate(res.dependencies) &&
-            !reexecutingOperations.has(res.operation.key) &&
+            // Only reexecutes of dependent queries can form refetch cycles, so other operations,
+            // like a new consumer's query, are still forwarded when the cache can't answer them
+            !(
+              res.operation.context._graphcacheDependent &&
+              reexecutingOperations.has(res.operation.key)
+            ) &&
             !deferRequest(res.operation)
         ),
         map(res => {
@@ -412,16 +422,11 @@ export const cacheExchange =
               (requestPolicy === 'cache-first' &&
                 res.outcome === 'partial' &&
                 !reexecutingOperations.has(res.operation.key)));
-          // Set stale to true anyway, even if the reexecute will be blocked, if the operation
-          // is in progress. We can be reasonably sure of that if a layer has been reserved for it.
+          // Set stale to true anyway, even if the reexecute will be blocked, if a request for
+          // the operation is in-flight, since a newer result will follow
           const stale =
             requestPolicy !== 'cache-only' &&
-            (shouldReexecute ||
-              // A request for the operation is in-flight, so a newer result will follow
-              inFlightOperations.has(res.operation.key) ||
-              (res.outcome === 'partial' &&
-                reexecutingOperations.has(res.operation.key) &&
-                hasLayer(store.data, res.operation.key)));
+            (shouldReexecute || inFlightOperations.has(res.operation.key));
 
           const result: OperationResult = {
             operation: addMetadata(res.operation, {
