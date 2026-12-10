@@ -17,6 +17,7 @@ import {
   fromArray,
   mergeMap,
   empty,
+  onPush,
 } from 'wonka';
 
 import { _query } from './operations/query';
@@ -89,6 +90,8 @@ export const cacheExchange =
     // Reexecutes of in-flight queries that subscription results caused
     const deferredReexecutes = new WeakSet<Operation>();
     const deps: DependentOperations = new Map();
+    // The last result of each query, which is delivered again when its refetch is blocked
+    const lastResults = new Map<number, OperationResult>();
 
     let reexecutingOperations: Operations = new Set();
     let dependentOperations: Operations = new Set();
@@ -176,6 +179,12 @@ export const cacheExchange =
       }
     };
 
+    // Only reexecutes of dependent queries can form refetch cycles, so other operations, like a
+    // new consumer's query, are still forwarded when the cache can't answer them
+    const isBlockedRefetch = (operation: Operation): boolean =>
+      !!operation.context._graphcacheDependent &&
+      reexecutingOperations.has(operation.key);
+
     // Checks whether a reexecute's request is deferred until the query's in-flight request
     // completes, in which case the query is refetched then
     const deferRequest = (operation: Operation): boolean =>
@@ -195,6 +204,7 @@ export const cacheExchange =
         // Delete reference to operation if any exists to release it
         operations.delete(operation.key);
         results.delete(operation.key);
+        lastResults.delete(operation.key);
         reexecutingOperations.delete(operation.key);
         inFlightOperations.delete(operation.key);
         refetchOperations.delete(operation.key);
@@ -383,12 +393,7 @@ export const cacheExchange =
             res.outcome === 'miss' &&
             res.operation.context.requestPolicy !== 'cache-only' &&
             !isBlockedByOptimisticUpdate(res.dependencies) &&
-            // Only reexecutes of dependent queries can form refetch cycles, so other operations,
-            // like a new consumer's query, are still forwarded when the cache can't answer them
-            !(
-              res.operation.context._graphcacheDependent &&
-              reexecutingOperations.has(res.operation.key)
-            ) &&
+            !isBlockedRefetch(res.operation) &&
             !deferRequest(res.operation)
         ),
         map(res => {
@@ -399,6 +404,29 @@ export const cacheExchange =
           });
           return addMetadata(res.operation, { cacheOutcome: 'miss' });
         })
+      );
+
+      // A blocked refetch isn't followed by a newer result, so the query's last result
+      // is delivered again, which settles the query
+      const blockedRefetchResult$ = pipe(
+        cacheOps$,
+        filter(
+          res =>
+            res.outcome === 'miss' &&
+            res.operation.context.requestPolicy !== 'cache-only' &&
+            !isBlockedByOptimisticUpdate(res.dependencies) &&
+            isBlockedRefetch(res.operation) &&
+            !inFlightOperations.has(res.operation.key) &&
+            lastResults.has(res.operation.key)
+        ),
+        map(
+          (res): OperationResult => ({
+            ...lastResults.get(res.operation.key)!,
+            operation: addMetadata(res.operation, { cacheOutcome: 'miss' }),
+            stale: false,
+            hasNext: false,
+          })
+        )
       );
 
       // Resolve OperationResults that the cache was able to assemble completely and trigger
@@ -546,10 +574,18 @@ export const cacheExchange =
         })
       );
 
-      return merge([
-        nonOptimisticResults$,
-        optimisticMutationCompletion$,
-        cacheResult$,
-      ]);
+      return pipe(
+        merge([
+          nonOptimisticResults$,
+          optimisticMutationCompletion$,
+          cacheResult$,
+          blockedRefetchResult$,
+        ]),
+        onPush(result => {
+          const { key, kind } = result.operation;
+          if (kind === 'query' && operations.has(key))
+            lastResults.set(key, result);
+        })
+      );
     };
   };

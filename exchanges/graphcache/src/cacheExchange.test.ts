@@ -2326,13 +2326,15 @@ describe('optimistic updates', () => {
 
     expect(updates.Mutation.deleteAuthor).toHaveBeenCalledTimes(2);
     expect(response).toHaveBeenCalledTimes(2);
-    expect(result).toHaveBeenCalledTimes(2);
+    // The mocked reexecute reads the cache synchronously, before the reexecuting operations are
+    // updated, so its refetch is blocked and the query's last result is delivered again
+    expect(result).toHaveBeenCalledTimes(3);
     expect(reexec).toHaveBeenCalledTimes(2);
     expect(reexec.mock.calls[1][0]).toMatchObject(opOne);
 
     next(opOne);
     vi.runAllTimers();
-    expect(result).toHaveBeenCalledTimes(3);
+    expect(result).toHaveBeenCalledTimes(4);
   });
 
   // See https://github.com/urql-graphql/urql/issues/3254
@@ -2549,14 +2551,16 @@ describe('mutation updates', () => {
     vi.runAllTimers();
 
     expect(response).toHaveBeenCalledTimes(2);
-    expect(result).toHaveBeenCalledTimes(2);
+    // The mocked reexecute reads the cache synchronously, before the reexecuting operations are
+    // updated, so its refetch is blocked and the query's last result is delivered again
+    expect(result).toHaveBeenCalledTimes(3);
     expect(reexec).toHaveBeenCalledTimes(1);
 
     next(opOne);
     vi.runAllTimers();
     expect(response).toHaveBeenCalledTimes(3);
-    expect(result).toHaveBeenCalledTimes(3);
-    expect(result.mock.calls[1][0].data).toEqual({
+    expect(result).toHaveBeenCalledTimes(4);
+    expect(result.mock.calls[2][0].data).toEqual({
       addAuthor: {
         id: '2',
         name: 'Author 2',
@@ -5415,5 +5419,76 @@ describe('queries re-executed after a result without data (#3945)', () => {
     subSlow.unsubscribe();
     sub.unsubscribe();
     sub2.unsubscribe();
+  });
+
+  it('settles a query whose refetch is blocked to prevent a refetch cycle', async () => {
+    vi.useFakeTimers();
+
+    const relinkQuery = (name: string) => gql`
+      query ${name} {
+        ${name.toLowerCase()}
+        banner {
+          id
+        }
+      }
+    `;
+    const queryR = relinkQuery('R');
+    const queryR2 = relinkQuery('R2');
+
+    // R and R2 link `Query.banner` to banners without a `text` field, which causes a cache miss
+    // for the banner query. Its refetch is blocked, since R and R2 caused it
+    const { client, onRequest } = setup(operation => {
+      const name = getOperationName(operation.query);
+      return {
+        data:
+          name === 'Banner'
+            ? { banner: { __typename: 'Banner', id: '1', text: 'text' } }
+            : {
+                [name!.toLowerCase()]: true,
+                banner: { __typename: 'Banner', id: name },
+              },
+      };
+    });
+
+    const first: OperationResult[] = [];
+    const sub = pipe(
+      client.query(bannerQuery, {}),
+      subscribe(result => first.push(result))
+    );
+    await vi.advanceTimersByTimeAsync(5);
+
+    const subR = pipe(
+      client.query(queryR, {}),
+      subscribe(() => {})
+    );
+    await vi.advanceTimersByTimeAsync(5);
+    expect(onRequest).toHaveBeenCalledTimes(2);
+    expect(first[first.length - 1]).toMatchObject({
+      stale: false,
+      data: { banner: { id: '1', text: 'text' } },
+    });
+
+    const subR2 = pipe(
+      client.query(queryR2, {}),
+      subscribe(() => {})
+    );
+    await vi.advanceTimersByTimeAsync(5);
+    expect(onRequest).toHaveBeenCalledTimes(3);
+    expect(first[first.length - 1]).toMatchObject({ stale: false });
+
+    // A new consumer of the banner query is still forwarded and settles
+    const promise = client
+      .query(bannerQuery, {}, { requestPolicy: 'network-only' })
+      .toPromise();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(onRequest).toHaveBeenCalledTimes(4);
+    expect(await promise).toMatchObject({
+      stale: false,
+      data: { banner: { id: '1', text: 'text' } },
+    });
+
+    sub.unsubscribe();
+    subR.unsubscribe();
+    subR2.unsubscribe();
   });
 });
