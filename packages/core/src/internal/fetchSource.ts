@@ -77,11 +77,12 @@ async function* streamToBoundedChunks(
   let boundaryIndex: number;
   for await (const chunk of chunks) {
     // NOTE: We're avoiding referencing the `Buffer` global here to prevent
-    // auto-polyfilling in Webpack
-    buffer +=
-      chunk.constructor.name === 'Buffer'
-        ? (chunk as Buffer).toString()
-        : decoder!.decode(chunk as ArrayBuffer, { stream: true });
+    // auto-polyfilling in Webpack. A `Buffer` is a `Uint8Array`, so it's decoded
+    // in streaming mode too, to keep multi-byte characters that are split across
+    // chunks intact. `Buffer#toString` is only used when `TextDecoder` is missing.
+    buffer += decoder
+      ? decoder.decode(chunk as ArrayBuffer, { stream: true })
+      : (chunk as Buffer).toString();
     while ((boundaryIndex = buffer.indexOf(boundary)) > -1) {
       yield buffer.slice(0, boundaryIndex);
       buffer = buffer.slice(boundaryIndex + boundary.length);
