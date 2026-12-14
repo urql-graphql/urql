@@ -89,7 +89,7 @@ async function initializeAuthState() {
 }
 
 authExchange(async utils => {
-  let { token, refreshToken } = initializeAuthState();
+  let { token, refreshToken } = await initializeAuthState();
   return {
     /* config... */
   };
@@ -111,7 +111,7 @@ async function initializeAuthState() {
 }
 
 authExchange(async utils => {
-  let { token, refreshToken } = initializeAuthState();
+  let { token, refreshToken } = await initializeAuthState();
   return {
     /* config... */
   };
