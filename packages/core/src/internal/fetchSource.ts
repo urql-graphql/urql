@@ -216,6 +216,13 @@ async function* fetchOperation(
       yield (result = makeResult(operation, {}, response));
     }
   } catch (error: any) {
+    // Once the source has been torn down and the request aborted, closing the
+    // response body can still reject with the abort reason. Nothing is
+    // listening for results anymore, so the error is dropped instead of
+    // surfacing as an unhandled rejection.
+    if (fetchOptions.signal && fetchOptions.signal.aborted) {
+      return;
+    }
     if (!networkMode) {
       throw error;
     }

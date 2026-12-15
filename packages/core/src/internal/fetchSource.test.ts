@@ -243,6 +243,107 @@ describe('on teardown', () => {
   });
 });
 
+describe('on teardown while a multipart response is still open', () => {
+  beforeAll(() => {
+    // A working controller, since the setup file removes the global one
+    (globalThis as any).AbortController = function AbortController() {
+      const signal: any = new EventTarget();
+      signal.aborted = false;
+      this.signal = signal;
+      this.abort = () => {
+        signal.aborted = true;
+        signal.reason = new DOMException(
+          'This operation was aborted',
+          'AbortError'
+        );
+        signal.dispatchEvent(new Event('abort'));
+      };
+    };
+  });
+
+  afterAll(() => {
+    (globalThis as any).AbortController = function AbortController() {
+      this.signal = undefined;
+      this.abort = abort;
+    };
+  });
+
+  it('does not reject after the request is aborted', async () => {
+    const encoder = new TextEncoder();
+    fetch.mockImplementation(async (_url, { signal }) => {
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c;
+          c.enqueue(
+            encoder.encode(
+              '\r\n---\r\nContent-Type: application/json\r\n\r\n' +
+                JSON.stringify({
+                  data: { author: { id: '1' } },
+                  hasNext: true,
+                }) +
+                '\r\n---'
+            )
+          );
+          setTimeout(() => {
+            c.enqueue(
+              encoder.encode(
+                '\r\nContent-Type: application/json\r\n\r\n' +
+                  JSON.stringify({ hasNext: false }) +
+                  '\r\n---'
+              )
+            );
+            // The closing boundary arrives after the source has ended, and
+            // the request has been aborted by then
+            setTimeout(() => {
+              if (!signal.aborted) {
+                c.enqueue(encoder.encode('--\r\n'));
+                c.close();
+              }
+            });
+          });
+        },
+      });
+      // Browsers error the body of an aborted request
+      signal.addEventListener('abort', () => {
+        controller.error(signal.reason);
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': 'multipart/mixed; boundary="-"' },
+      });
+    });
+
+    const fetchOptions: RequestInit = {};
+    const results: OperationResult[] = [];
+    let unsubscribe: (() => void) | undefined;
+    await new Promise<void>(resolve => {
+      ({ unsubscribe } = pipe(
+        makeFetchSource(
+          queryOperation,
+          'https://test.com/graphql',
+          fetchOptions
+        ),
+        subscribe(result => {
+          results.push(result);
+          // Like `toPromise`, end the source as soon as the last result arrives
+          if (!result.hasNext) {
+            unsubscribe!();
+            resolve();
+          }
+        })
+      ));
+    });
+
+    // NOTE: The setup file fails the run on unhandled rejections, which are
+    // only reported after a macro tick
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect(results[results.length - 1].hasNext).toBe(false);
+    expect(fetchOptions.signal!.aborted).toBe(true);
+  });
+});
+
 describe('on multipart/mixed', () => {
   const wrap = (json: object) =>
     '\r\n' +
