@@ -1,5 +1,16 @@
 # @urql/exchange-graphcache
 
+## 9.0.4
+
+### Patch Changes
+
+- ⚠️ Fix executions of a query never resolving after Graphcache blocked its refetch twice to prevent refetch cycles. Graphcache now delivers the query's last result again when it blocks its refetch, which stays `stale`, since its data may be outdated, but stops the `Client` from deduplicating further executions of the query
+  Submitted by [@JoviDeCroock](https://github.com/JoviDeCroock) (See [#3946](https://github.com/urql-graphql/urql/pull/3946))
+- ⚠️ Fix queries never settling when executed again while active after a result without data, e.g. an error on the root field or a network error. Graphcache's refetch-cycle guard now only applies to reexecutes of dependent queries that it issued itself, and partial results are no longer marked as `stale` once their request has completed
+  Submitted by [@JoviDeCroock](https://github.com/JoviDeCroock) (See [#3946](https://github.com/urql-graphql/urql/pull/3946))
+- Updated dependencies (See [#3951](https://github.com/urql-graphql/urql/pull/3951))
+  - @urql/core@6.0.5
+
 ## 9.0.3
 
 ### Patch Changes
