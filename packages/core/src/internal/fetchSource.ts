@@ -45,7 +45,7 @@
 import type { Source } from 'wonka';
 import { fromAsyncIterable, onEnd, filter, pipe } from 'wonka';
 import type { Operation, OperationResult, ExecutionResult } from '../types';
-import { makeResult, makeErrorResult, mergeResultPatch } from '../utils';
+import { makeResult, makeErrorResult, mergeResultPatch, noop } from '../utils';
 
 const boundaryHeaderRe = /boundary="?([^=";]+)"?/i;
 const eventStreamRe = /data: ?([^\n]+)/;
@@ -63,12 +63,8 @@ async function* streamBody(
     try {
       while (!(result = await reader.read()).done) yield result.value;
     } finally {
-      // Cancelling an aborted body rejects
-      try {
-        await reader.cancel();
-      } catch (_error) {
-        /*noop*/
-      }
+      // Cancelling an aborted body rejects, and cancelling may never settle
+      Promise.resolve(reader.cancel()).catch(noop);
     }
   }
 }

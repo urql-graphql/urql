@@ -14,7 +14,7 @@ import { queryOperation, context } from '../test-utils';
 import { makeFetchSource } from './fetchSource';
 import { gql } from '../gql';
 import { OperationResult, Operation } from '../types';
-import { makeOperation } from '../utils';
+import { makeOperation, noop } from '../utils';
 
 const fetch = (globalThis as any).fetch as Mock;
 const abort = vi.fn();
@@ -377,6 +377,7 @@ describe('on teardown while a streamed response is still open', () => {
 
   it('returns an error when a passed signal aborts the request', async () => {
     // Without a global AbortController, the passed signal isn't replaced
+    const PrevAbortController = (globalThis as any).AbortController;
     (globalThis as any).AbortController = undefined;
     try {
       fetch.mockRejectedValue(
@@ -393,10 +394,7 @@ describe('on teardown while a streamed response is still open', () => {
 
       expect(result.error!.networkError!.name).toBe('AbortError');
     } finally {
-      (globalThis as any).AbortController = function AbortController() {
-        this.signal = undefined;
-        this.abort = abort;
-      };
+      (globalThis as any).AbortController = PrevAbortController;
     }
   });
 });
@@ -618,6 +616,41 @@ describe('on multipart/mixed', () => {
 
     expect(chunks[1].data).toEqual({ count: 1, __typename: 'Subscription' });
     expect(chunks[2].hasNext).toBe(false);
+  });
+
+  it('does not wait for the response body to be cancelled', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        // The stream stays open after the last part
+        c.enqueue(
+          encoder.encode('\r\n---' + wrap({ data: {}, hasNext: false }))
+        );
+      },
+    });
+    fetch.mockResolvedValue({
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'multipart/mixed' }),
+      body: {
+        getReader() {
+          const reader = body.getReader();
+          return {
+            read: () => reader.read(),
+            // Like a `tee()` branch whose other branch is still open
+            cancel: () => new Promise(noop),
+          };
+        },
+      },
+    });
+
+    const chunks: OperationResult[] = await pipe(
+      makeFetchSource(queryOperation, 'https://test.com/graphql', {}),
+      scan((prev: OperationResult[], item) => [...prev, item], []),
+      toPromise
+    );
+
+    expect(chunks.length).toEqual(1);
+    expect(chunks[0].hasNext).toBe(false);
   });
 });
 
