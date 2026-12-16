@@ -63,7 +63,12 @@ async function* streamBody(
     try {
       while (!(result = await reader.read()).done) yield result.value;
     } finally {
-      reader.cancel();
+      // Cancelling an errored body rejects, e.g. after the request was aborted
+      try {
+        await reader.cancel();
+      } catch (_error) {
+        /*noop*/
+      }
     }
   }
 }
@@ -172,7 +177,8 @@ async function* parseMaybeJSON(
 async function* fetchOperation(
   operation: Operation,
   url: string,
-  fetchOptions: RequestInit
+  fetchOptions: RequestInit,
+  abortSignal: AbortSignal | undefined
 ) {
   let networkMode = true;
   let result: OperationResult | null = null;
@@ -216,14 +222,12 @@ async function* fetchOperation(
       yield (result = makeResult(operation, {}, response));
     }
   } catch (error: any) {
-    // Once the source has been torn down and the request aborted, closing the
-    // response body can still reject with the abort reason. Nothing is
-    // listening for results anymore, so the error is dropped instead of
-    // surfacing as an unhandled rejection.
-    if (fetchOptions.signal && fetchOptions.signal.aborted) {
-      return;
-    }
     if (!networkMode) {
+      // When the source is torn down while a result is being delivered, we
+      // abort the request, and closing the response body may then reject with
+      // the abort reason. Nothing is listening anymore, so this error is
+      // dropped instead of surfacing as an unhandled rejection.
+      if (abortSignal && abortSignal.aborted) return;
       throw error;
     }
 
@@ -271,12 +275,18 @@ export function makeFetchSource(
   url: string,
   fetchOptions: RequestInit
 ): Source<OperationResult> {
-  let abortController: AbortController | void;
-  if (typeof AbortController !== 'undefined') {
-    fetchOptions.signal = (abortController = new AbortController()).signal;
-  }
+  const abortController =
+    typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+  if (abortController) fetchOptions.signal = abortController.signal;
   return pipe(
-    fromAsyncIterable(fetchOperation(operation, url, fetchOptions)),
+    fromAsyncIterable(
+      fetchOperation(
+        operation,
+        url,
+        fetchOptions,
+        abortController ? abortController.signal : undefined
+      )
+    ),
     filter((result): result is OperationResult => !!result),
     onEnd(() => {
       if (abortController) abortController.abort();

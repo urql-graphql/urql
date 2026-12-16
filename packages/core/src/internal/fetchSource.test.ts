@@ -243,7 +243,7 @@ describe('on teardown', () => {
   });
 });
 
-describe('on teardown while a multipart response is still open', () => {
+describe('on teardown while a streamed response is still open', () => {
   beforeAll(() => {
     // A working controller, since the setup file removes the global one
     (globalThis as any).AbortController = function AbortController() {
@@ -268,79 +268,139 @@ describe('on teardown while a multipart response is still open', () => {
     };
   });
 
-  it('does not reject after the request is aborted', async () => {
-    const encoder = new TextEncoder();
-    fetch.mockImplementation(async (_url, { signal }) => {
-      let controller!: ReadableStreamDefaultController<Uint8Array>;
-      const body = new ReadableStream<Uint8Array>({
-        start(c) {
-          controller = c;
-          c.enqueue(
-            encoder.encode(
-              '\r\n---\r\nContent-Type: application/json\r\n\r\n' +
-                JSON.stringify({
-                  data: { author: { id: '1' } },
-                  hasNext: true,
-                }) +
-                '\r\n---'
-            )
-          );
-          setTimeout(() => {
+  const transports = {
+    'multipart/mixed': {
+      contentType: 'multipart/mixed; boundary="-"',
+      preamble: '\r\n---',
+      part: (json: object) =>
+        '\r\nContent-Type: application/json\r\n\r\n' +
+        JSON.stringify(json) +
+        '\r\n---',
+      epilogue: '--\r\n',
+    },
+    'text/event-stream': {
+      contentType: 'text/event-stream',
+      preamble: '',
+      part: (json: object) => 'data: ' + JSON.stringify(json) + '\n\n',
+      epilogue: '',
+    },
+  };
+
+  it.each([
+    ['multipart/mixed', true],
+    ['multipart/mixed', false],
+    ['text/event-stream', true],
+    ['text/event-stream', false],
+  ] as const)(
+    'does not reject after the request is aborted (%s, async iterable: %s)',
+    async (transport, isAsyncIterable) => {
+      const { contentType, preamble, part, epilogue } = transports[transport];
+      const encoder = new TextEncoder();
+      fetch.mockImplementation(async (_url, { signal }) => {
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            controller = c;
             c.enqueue(
               encoder.encode(
-                '\r\nContent-Type: application/json\r\n\r\n' +
-                  JSON.stringify({ hasNext: false }) +
-                  '\r\n---'
+                preamble +
+                  part({ data: { author: { id: '1' } }, hasNext: true })
               )
             );
-            // The closing boundary arrives after the source has ended, and
-            // the request has been aborted by then
             setTimeout(() => {
-              if (!signal.aborted) {
-                c.enqueue(encoder.encode('--\r\n'));
-                c.close();
-              }
+              c.enqueue(
+                encoder.encode(
+                  part({
+                    incremental: [
+                      { path: ['author'], data: { name: 'Steve' } },
+                    ],
+                    hasNext: false,
+                  })
+                )
+              );
+              // The end of the stream arrives after the source has ended, and
+              // the request has been aborted by then
+              setTimeout(() => {
+                if (!signal.aborted) {
+                  c.enqueue(encoder.encode(epilogue));
+                  c.close();
+                }
+              });
             });
-          });
-        },
+          },
+        });
+        // Browsers error the body of an aborted request
+        signal.addEventListener('abort', () => {
+          controller.error(signal.reason);
+        });
+        return {
+          status: 200,
+          headers: new Headers({ 'Content-Type': contentType }),
+          body: isAsyncIterable
+            ? body
+            : // Like browsers whose ReadableStream isn't async iterable
+              { getReader: () => body.getReader() },
+        };
       });
-      // Browsers error the body of an aborted request
-      signal.addEventListener('abort', () => {
-        controller.error(signal.reason);
+
+      const fetchOptions: RequestInit = {};
+      const results: OperationResult[] = [];
+      let unsubscribe: (() => void) | undefined;
+      await new Promise<void>(resolve => {
+        ({ unsubscribe } = pipe(
+          makeFetchSource(
+            queryOperation,
+            'https://test.com/graphql',
+            fetchOptions
+          ),
+          subscribe(result => {
+            results.push(result);
+            // Like `toPromise`, end the source as soon as the last result arrives
+            if (!result.hasNext) {
+              unsubscribe!();
+              resolve();
+            }
+          })
+        ));
       });
-      return new Response(body, {
-        status: 200,
-        headers: { 'Content-Type': 'multipart/mixed; boundary="-"' },
-      });
-    });
 
-    const fetchOptions: RequestInit = {};
-    const results: OperationResult[] = [];
-    let unsubscribe: (() => void) | undefined;
-    await new Promise<void>(resolve => {
-      ({ unsubscribe } = pipe(
-        makeFetchSource(
-          queryOperation,
-          'https://test.com/graphql',
-          fetchOptions
-        ),
-        subscribe(result => {
-          results.push(result);
-          // Like `toPromise`, end the source as soon as the last result arrives
-          if (!result.hasNext) {
-            unsubscribe!();
-            resolve();
-          }
-        })
-      ));
-    });
+      // NOTE: The setup file fails the run on unhandled rejections, which are
+      // only reported after a macro tick
+      await new Promise(resolve => setTimeout(resolve, 20));
 
-    // NOTE: The setup file fails the run on unhandled rejections, which are
-    // only reported after a macro tick
-    await new Promise(resolve => setTimeout(resolve, 20));
+      expect(results.map(result => result.hasNext)).toEqual([true, false]);
+      expect(results.map(result => result.error)).toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(results[1].data).toEqual({ author: { id: '1', name: 'Steve' } });
+      expect(fetchOptions.signal!.aborted).toBe(true);
+    }
+  );
 
-    expect(results[results.length - 1].hasNext).toBe(false);
-    expect(fetchOptions.signal!.aborted).toBe(true);
+  it('returns an error when a passed signal aborts the request', async () => {
+    // Without a global AbortController, the passed signal isn't replaced
+    (globalThis as any).AbortController = undefined;
+    try {
+      fetch.mockRejectedValue(
+        new DOMException('This operation was aborted', 'AbortError')
+      );
+
+      const signal = { aborted: true } as AbortSignal;
+      const result = await pipe(
+        makeFetchSource(queryOperation, 'https://test.com/graphql', {
+          signal,
+        }),
+        toPromise
+      );
+
+      expect(result.error!.networkError!.name).toBe('AbortError');
+    } finally {
+      (globalThis as any).AbortController = function AbortController() {
+        this.signal = undefined;
+        this.abort = abort;
+      };
+    }
   });
 });
 
