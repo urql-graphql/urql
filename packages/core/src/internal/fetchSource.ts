@@ -63,7 +63,7 @@ async function* streamBody(
     try {
       while (!(result = await reader.read()).done) yield result.value;
     } finally {
-      // Cancelling an errored body rejects, e.g. after the request was aborted
+      // Cancelling an aborted body rejects
       try {
         await reader.cancel();
       } catch (_error) {
@@ -223,10 +223,7 @@ async function* fetchOperation(
     }
   } catch (error: any) {
     if (!networkMode) {
-      // When the source is torn down while a result is being delivered, we
-      // abort the request, and closing the response body may then reject with
-      // the abort reason. Nothing is listening anymore, so this error is
-      // dropped instead of surfacing as an unhandled rejection.
+      // The source was torn down, so nothing is listening for this error
       if (abortSignal && abortSignal.aborted) return;
       throw error;
     }

@@ -336,10 +336,7 @@ describe('on teardown while a streamed response is still open', () => {
         return {
           status: 200,
           headers: new Headers({ 'Content-Type': contentType }),
-          body: isAsyncIterable
-            ? body
-            : // Like browsers whose ReadableStream isn't async iterable
-              { getReader: () => body.getReader() },
+          body: isAsyncIterable ? body : { getReader: () => body.getReader() },
         };
       });
 
