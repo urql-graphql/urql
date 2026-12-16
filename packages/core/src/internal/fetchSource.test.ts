@@ -14,7 +14,7 @@ import { queryOperation, context } from '../test-utils';
 import { makeFetchSource } from './fetchSource';
 import { gql } from '../gql';
 import { OperationResult, Operation } from '../types';
-import { makeOperation } from '../utils';
+import { makeOperation, noop } from '../utils';
 
 const fetch = (globalThis as any).fetch as Mock;
 const abort = vi.fn();
@@ -243,6 +243,162 @@ describe('on teardown', () => {
   });
 });
 
+describe('on teardown while a streamed response is still open', () => {
+  beforeAll(() => {
+    // A working controller, since the setup file removes the global one
+    (globalThis as any).AbortController = function AbortController() {
+      const signal: any = new EventTarget();
+      signal.aborted = false;
+      this.signal = signal;
+      this.abort = () => {
+        signal.aborted = true;
+        signal.reason = new DOMException(
+          'This operation was aborted',
+          'AbortError'
+        );
+        signal.dispatchEvent(new Event('abort'));
+      };
+    };
+  });
+
+  afterAll(() => {
+    (globalThis as any).AbortController = function AbortController() {
+      this.signal = undefined;
+      this.abort = abort;
+    };
+  });
+
+  const transports = {
+    'multipart/mixed': {
+      contentType: 'multipart/mixed; boundary="-"',
+      preamble: '\r\n---',
+      part: (json: object) =>
+        '\r\nContent-Type: application/json\r\n\r\n' +
+        JSON.stringify(json) +
+        '\r\n---',
+      epilogue: '--\r\n',
+    },
+    'text/event-stream': {
+      contentType: 'text/event-stream',
+      preamble: '',
+      part: (json: object) => 'data: ' + JSON.stringify(json) + '\n\n',
+      epilogue: '',
+    },
+  };
+
+  it.each([
+    ['multipart/mixed', true],
+    ['multipart/mixed', false],
+    ['text/event-stream', true],
+    ['text/event-stream', false],
+  ] as const)(
+    'does not reject after the request is aborted (%s, async iterable: %s)',
+    async (transport, isAsyncIterable) => {
+      const { contentType, preamble, part, epilogue } = transports[transport];
+      const encoder = new TextEncoder();
+      fetch.mockImplementation(async (_url, { signal }) => {
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            controller = c;
+            c.enqueue(
+              encoder.encode(
+                preamble +
+                  part({ data: { author: { id: '1' } }, hasNext: true })
+              )
+            );
+            setTimeout(() => {
+              c.enqueue(
+                encoder.encode(
+                  part({
+                    incremental: [
+                      { path: ['author'], data: { name: 'Steve' } },
+                    ],
+                    hasNext: false,
+                  })
+                )
+              );
+              // The end of the stream arrives after the source has ended, and
+              // the request has been aborted by then
+              setTimeout(() => {
+                if (!signal.aborted) {
+                  c.enqueue(encoder.encode(epilogue));
+                  c.close();
+                }
+              });
+            });
+          },
+        });
+        // Browsers error the body of an aborted request
+        signal.addEventListener('abort', () => {
+          controller.error(signal.reason);
+        });
+        return {
+          status: 200,
+          headers: new Headers({ 'Content-Type': contentType }),
+          body: isAsyncIterable ? body : { getReader: () => body.getReader() },
+        };
+      });
+
+      const fetchOptions: RequestInit = {};
+      const results: OperationResult[] = [];
+      let unsubscribe: (() => void) | undefined;
+      await new Promise<void>(resolve => {
+        ({ unsubscribe } = pipe(
+          makeFetchSource(
+            queryOperation,
+            'https://test.com/graphql',
+            fetchOptions
+          ),
+          subscribe(result => {
+            results.push(result);
+            // Like `toPromise`, end the source as soon as the last result arrives
+            if (!result.hasNext) {
+              unsubscribe!();
+              resolve();
+            }
+          })
+        ));
+      });
+
+      // NOTE: The setup file fails the run on unhandled rejections, which are
+      // only reported after a macro tick
+      await new Promise(resolve => setTimeout(resolve, 20));
+
+      expect(results.map(result => result.hasNext)).toEqual([true, false]);
+      expect(results.map(result => result.error)).toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(results[1].data).toEqual({ author: { id: '1', name: 'Steve' } });
+      expect(fetchOptions.signal!.aborted).toBe(true);
+    }
+  );
+
+  it('returns an error when a passed signal aborts the request', async () => {
+    // Without a global AbortController, the passed signal isn't replaced
+    const PrevAbortController = (globalThis as any).AbortController;
+    (globalThis as any).AbortController = undefined;
+    try {
+      fetch.mockRejectedValue(
+        new DOMException('This operation was aborted', 'AbortError')
+      );
+
+      const signal = { aborted: true } as AbortSignal;
+      const result = await pipe(
+        makeFetchSource(queryOperation, 'https://test.com/graphql', {
+          signal,
+        }),
+        toPromise
+      );
+
+      expect(result.error!.networkError!.name).toBe('AbortError');
+    } finally {
+      (globalThis as any).AbortController = PrevAbortController;
+    }
+  });
+});
+
 describe('on multipart/mixed', () => {
   const wrap = (json: object) =>
     '\r\n' +
@@ -460,6 +616,41 @@ describe('on multipart/mixed', () => {
 
     expect(chunks[1].data).toEqual({ count: 1, __typename: 'Subscription' });
     expect(chunks[2].hasNext).toBe(false);
+  });
+
+  it('does not wait for the response body to be cancelled', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        // The stream stays open after the last part
+        c.enqueue(
+          encoder.encode('\r\n---' + wrap({ data: {}, hasNext: false }))
+        );
+      },
+    });
+    fetch.mockResolvedValue({
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'multipart/mixed' }),
+      body: {
+        getReader() {
+          const reader = body.getReader();
+          return {
+            read: () => reader.read(),
+            // Like a `tee()` branch whose other branch is still open
+            cancel: () => new Promise(noop),
+          };
+        },
+      },
+    });
+
+    const chunks: OperationResult[] = await pipe(
+      makeFetchSource(queryOperation, 'https://test.com/graphql', {}),
+      scan((prev: OperationResult[], item) => [...prev, item], []),
+      toPromise
+    );
+
+    expect(chunks.length).toEqual(1);
+    expect(chunks[0].hasNext).toBe(false);
   });
 });
 
