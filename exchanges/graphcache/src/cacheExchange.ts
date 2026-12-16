@@ -17,6 +17,7 @@ import {
   fromArray,
   mergeMap,
   empty,
+  onPush,
 } from 'wonka';
 
 import { _query } from './operations/query';
@@ -39,6 +40,7 @@ interface OperationResultWithMeta extends Partial<OperationResult> {
   outcome: CacheOutcome;
   dependencies: Dependencies;
   hasNext: boolean;
+  blockedRefetch: boolean;
 }
 
 type Operations = Set<number>;
@@ -89,6 +91,8 @@ export const cacheExchange =
     // Reexecutes of in-flight queries that subscription results caused
     const deferredReexecutes = new WeakSet<Operation>();
     const deps: DependentOperations = new Map();
+    // The last result of each query, which is delivered again when its refetch is blocked
+    const lastResults = new Map<number, OperationResult>();
 
     let reexecutingOperations: Operations = new Set();
     let dependentOperations: Operations = new Set();
@@ -176,6 +180,12 @@ export const cacheExchange =
       }
     };
 
+    // Only reexecutes of dependent queries can form refetch cycles, so other operations, like a
+    // new consumer's query, are still forwarded when the cache can't answer them
+    const isBlockedRefetch = (operation: Operation): boolean =>
+      !!operation.context._graphcacheDependent &&
+      reexecutingOperations.has(operation.key);
+
     // Checks whether a reexecute's request is deferred until the query's in-flight request
     // completes, in which case the query is refetched then
     const deferRequest = (operation: Operation): boolean =>
@@ -195,6 +205,7 @@ export const cacheExchange =
         // Delete reference to operation if any exists to release it
         operations.delete(operation.key);
         results.delete(operation.key);
+        lastResults.delete(operation.key);
         reexecutingOperations.delete(operation.key);
         inFlightOperations.delete(operation.key);
         refetchOperations.delete(operation.key);
@@ -284,6 +295,8 @@ export const cacheExchange =
         data: result.data,
         dependencies: result.dependencies,
         hasNext: result.hasNext,
+        // This is decided upon reading, since forwarding an operation may change it
+        blockedRefetch: isBlockedRefetch(operation),
       };
     };
 
@@ -383,12 +396,7 @@ export const cacheExchange =
             res.outcome === 'miss' &&
             res.operation.context.requestPolicy !== 'cache-only' &&
             !isBlockedByOptimisticUpdate(res.dependencies) &&
-            // Only reexecutes of dependent queries can form refetch cycles, so other operations,
-            // like a new consumer's query, are still forwarded when the cache can't answer them
-            !(
-              res.operation.context._graphcacheDependent &&
-              reexecutingOperations.has(res.operation.key)
-            ) &&
+            !res.blockedRefetch &&
             !deferRequest(res.operation)
         ),
         map(res => {
@@ -398,6 +406,44 @@ export const cacheExchange =
             operation: res.operation,
           });
           return addMetadata(res.operation, { cacheOutcome: 'miss' });
+        })
+      );
+
+      // A blocked refetch isn't followed by a newer result, and the Client still awaits one,
+      // so the query's last result is delivered again. It stays stale, since its data may be
+      // outdated, but executing the query again isn't deduplicated by the Client anymore
+      const blockedRefetchResult$ = pipe(
+        cacheOps$,
+        filter(res => {
+          const lastResult = lastResults.get(res.operation.key);
+          return (
+            res.blockedRefetch &&
+            res.outcome === 'miss' &&
+            res.operation.context.requestPolicy !== 'cache-only' &&
+            !isBlockedByOptimisticUpdate(res.dependencies) &&
+            !inFlightOperations.has(res.operation.key) &&
+            !!lastResult &&
+            !lastResult.hasNext
+          );
+        }),
+        map((res): OperationResult => {
+          dispatchDebug({
+            type: 'cacheMiss',
+            message:
+              'The result could not be retrieved from the cache, and its refetch was blocked to prevent a refetch cycle',
+            operation: res.operation,
+          });
+          // The operation isn't marked as a dependent reexecute, so it may be reexecuted
+          const context = { ...res.operation.context };
+          delete context._graphcacheDependent;
+          return {
+            ...lastResults.get(res.operation.key)!,
+            operation: addMetadata(
+              { ...res.operation, context },
+              { cacheOutcome: 'miss' }
+            ),
+            stale: true,
+          };
         })
       );
 
@@ -546,10 +592,18 @@ export const cacheExchange =
         })
       );
 
-      return merge([
-        nonOptimisticResults$,
-        optimisticMutationCompletion$,
-        cacheResult$,
-      ]);
+      return pipe(
+        merge([
+          nonOptimisticResults$,
+          optimisticMutationCompletion$,
+          cacheResult$,
+          blockedRefetchResult$,
+        ]),
+        onPush(result => {
+          const { key, kind } = result.operation;
+          if (kind === 'query' && operations.has(key))
+            lastResults.set(key, result);
+        })
+      );
     };
   };
