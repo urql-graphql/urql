@@ -775,6 +775,41 @@ describe('on text/event-stream', () => {
     });
   });
 
+  it('decodes multi-byte characters that are split across Buffer chunks', async () => {
+    const name = 'Zoë 🎉';
+    const body = Buffer.from(wrap({ hasNext: false, data: { name } }));
+    // Split in the middle of both the 2-byte `ë` and the 4-byte emoji
+    const splits = [body.indexOf(0xc3) + 1, body.indexOf(0xf0) + 2];
+    const results = [
+      { done: false, value: body.subarray(0, splits[0]) },
+      { done: false, value: body.subarray(splits[0], splits[1]) },
+      { done: false, value: body.subarray(splits[1]) },
+      { done: true },
+    ];
+
+    fetch.mockResolvedValue({
+      status: 200,
+      headers: { get: () => 'text/event-stream' },
+      body: {
+        getReader: () => {
+          let count = 0;
+          return {
+            cancel: () => {},
+            read: () => Promise.resolve(results[count++]),
+          };
+        },
+      },
+    });
+
+    const chunks: OperationResult[] = await pipe(
+      makeFetchSource(queryOperation, 'https://test.com/graphql', {}),
+      scan((prev: OperationResult[], item) => [...prev, item], []),
+      toPromise
+    );
+
+    expect(chunks[chunks.length - 1].data).toEqual({ name });
+  });
+
   it('merges deferred results on the root-type', async () => {
     fetch.mockResolvedValue({
       status: 200,
