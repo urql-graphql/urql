@@ -1,7 +1,9 @@
 import { vi, expect, it } from 'vitest';
+import { GraphQLError } from '@0no-co/graphql.web';
 
 import {
   empty,
+  onEnd,
   publish,
   subscribe,
   fromValue,
@@ -113,6 +115,48 @@ it('emits terminal subscription results before ending completed subscriptions', 
   expect(results[0].error?.message).toContain('boom');
   expect(results[1]).toHaveProperty('hasNext', false);
   expect(results[1].error?.message).toContain('boom');
+});
+
+it('ends subscriptions that error with GraphQLErrors', async () => {
+  const forwardSubscription = vi.fn<SubscriptionForwarder>(() => ({
+    subscribe(observer) {
+      observer.error([new GraphQLError('boom')]);
+      return { unsubscribe: vi.fn() };
+    },
+  }));
+
+  const client = createClient({
+    url: 'test',
+    exchanges: [subscriptionExchange({ forwardSubscription })],
+  });
+
+  const results: OperationResult[] = [];
+  let ended = false;
+  pipe(
+    client.executeRequestOperation(subscriptionOperation),
+    onEnd(() => {
+      ended = true;
+    }),
+    subscribe(result => {
+      results.push(result);
+    })
+  );
+
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(results).toHaveLength(1);
+  expect(results[0]).toHaveProperty('hasNext', false);
+  expect(results[0].error?.graphQLErrors[0].message).toBe('boom');
+  expect(ended).toBe(true);
+
+  // Executing the subscription again starts a new subscription
+  pipe(client.executeRequestOperation(subscriptionOperation), publish);
+
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(forwardSubscription).toHaveBeenCalledTimes(2);
 });
 
 it('should allow providing a custom isSubscriptionOperation implementation', async () => {

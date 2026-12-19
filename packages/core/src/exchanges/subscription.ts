@@ -161,7 +161,8 @@ export const subscriptionExchange =
                 // of the observer’s error callback (may happen as part of `graphql-ws`).
                 // We only check for arrays here, as this is an extremely “unexpected” case as the
                 // shape of `ExecutionResult` is instead strictly defined.
-                nextResult({ errors: error });
+                // These errors end the subscription, so this is its last result.
+                nextResult({ errors: error, hasNext: false });
               } else {
                 observer.next(makeErrorResult(operation, error));
               }
