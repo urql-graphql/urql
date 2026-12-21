@@ -61,7 +61,7 @@
   },
   "dependencies": {
     "@solid-primitives/utils": "^6.2.1",
-    "@urql/core": "workspace:^6.0.4",
+    "@urql/core": "workspace:^6.0.5",
     "wonka": "^6.3.2"
   },
   "publishConfig": {

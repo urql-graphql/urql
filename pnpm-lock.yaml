@@ -180,7 +180,7 @@ importers:
   exchanges/auth:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -193,7 +193,7 @@ importers:
   exchanges/context:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -206,7 +206,7 @@ importers:
   exchanges/execute:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -222,7 +222,7 @@ importers:
         specifier: ^1.0.13
         version: 1.0.13(graphql@16.9.0)
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -256,7 +256,7 @@ importers:
   exchanges/persisted:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -269,7 +269,7 @@ importers:
   exchanges/populate:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -282,7 +282,7 @@ importers:
   exchanges/refocus:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -298,7 +298,7 @@ importers:
   exchanges/request-policy:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -311,7 +311,7 @@ importers:
   exchanges/retry:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       wonka:
         specifier: ^6.3.2
@@ -324,7 +324,7 @@ importers:
   exchanges/throw-on-error:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../../packages/core
       graphql-toe:
         specifier: ^1.0.0-rc.0
@@ -382,7 +382,7 @@ importers:
   packages/preact-urql:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../core
       wonka:
         specifier: ^6.3.2
@@ -401,7 +401,7 @@ importers:
   packages/react-urql:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../core
       wonka:
         specifier: ^6.3.2
@@ -556,7 +556,7 @@ importers:
         specifier: '>=0.15.4'
         version: 0.15.4(solid-js@1.9.10)
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../core
       '@urql/solid':
         specifier: workspace:^1.0.1
@@ -590,7 +590,7 @@ importers:
         specifier: ^6.2.1
         version: 6.3.2(solid-js@1.8.17)
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../core
       solid-js:
         specifier: ^1.7.7
@@ -630,7 +630,7 @@ importers:
   packages/svelte-urql:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../core
       wonka:
         specifier: ^6.3.2
@@ -646,7 +646,7 @@ importers:
   packages/vue-urql:
     dependencies:
       '@urql/core':
-        specifier: workspace:^6.0.4
+        specifier: workspace:^6.0.5
         version: link:../core
       wonka:
         specifier: ^6.3.2
@@ -6462,6 +6462,7 @@ packages:
   glob@13.0.0:
     resolution: {integrity: sha512-tvZgpqk6fz4BaNZ66ZsRaZnbHvP/jG3uKJvAZOwEVUL4RTA5nJeeLYfyN9/VA8NX/V3IBG+hkeuGpKjvELkVhA==}
     engines: {node: 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}

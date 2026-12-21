@@ -1,5 +1,14 @@
 # @urql/core
 
+## 6.0.5
+
+### Patch Changes
+
+- ⚠️ Fix an unhandled `AbortError` rejection when a source using the `fetchExchange` is torn down while a `multipart/mixed` (`@defer`) or `text/event-stream` response is still streaming. This happened when unsubscribing from a subscription, and with `toPromise()` once the last result arrives before the response has ended
+  Submitted by [@Urigo](https://github.com/Urigo) (See [#3951](https://github.com/urql-graphql/urql/pull/3951))
+- Sanitize document strings in linear time. The previous regular expression backtracked exponentially on an unclosed string with many backslashes (for example `"\\\\\\\\…` without a closing quote), so a long document like that could block the thread for seconds or longer. Block strings now also end at their first closing `"""`, rather than at the last one in the document
+  Submitted by [@JoviDeCroock](https://github.com/JoviDeCroock) (See [#3955](https://github.com/urql-graphql/urql/pull/3955))
+
 ## 6.0.4
 
 ### Patch Changes
