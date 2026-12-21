@@ -93,6 +93,10 @@ export const cacheExchange =
     const deps: DependentOperations = new Map();
     // The last result of each query, which is delivered again when its refetch is blocked
     const lastResults = new Map<number, OperationResult>();
+    // The queries whose results led to each dependent query's reexecute, directly or through
+    // other dependent queries' refetches. A dependent query's refetch closes a refetch cycle
+    // if its own result is among them
+    const refetchCauses = new Map<number, Operations>();
 
     let reexecutingOperations: Operations = new Set();
     let dependentOperations: Operations = new Set();
@@ -135,13 +139,22 @@ export const cacheExchange =
       pendingOperations: Operations,
       isOptimistic: boolean
     ) => {
+      // A query's result, and the results that led to its request, cause its dependent queries
+      const causes =
+        operation.kind === 'query' && refetchCauses.get(operation.key);
       // Reexecute collected operations and delete them from the mapping
       for (const key of pendingOperations.values()) {
         if (key !== operation.key) {
           const op = operations.get(key);
           if (op) {
             // Collect all dependent operations if the reexecuting operation is a query
-            if (operation.kind === 'query') dependentOperations.add(key);
+            if (operation.kind === 'query') {
+              dependentOperations.add(key);
+              let keyCauses = refetchCauses.get(key);
+              if (!keyCauses) refetchCauses.set(key, (keyCauses = new Set()));
+              keyCauses.add(operation.key);
+              if (causes) for (const cause of causes) keyCauses.add(cause);
+            }
             let policy: RequestPolicy = 'cache-first';
             if (requestedRefetch.has(key)) {
               requestedRefetch.delete(key);
@@ -181,10 +194,17 @@ export const cacheExchange =
     };
 
     // Only reexecutes of dependent queries can form refetch cycles, so other operations, like a
-    // new consumer's query, are still forwarded when the cache can't answer them
-    const isBlockedRefetch = (operation: Operation): boolean =>
-      !!operation.context._graphcacheDependent &&
-      reexecutingOperations.has(operation.key);
+    // new consumer's query, are still forwarded when the cache can't answer them. A dependent
+    // query's refetch is only blocked if its own result led to the reexecute, since its result
+    // would then cause the same reexecutes again
+    const isBlockedRefetch = (operation: Operation): boolean => {
+      const causes = refetchCauses.get(operation.key);
+      return (
+        !!operation.context._graphcacheDependent &&
+        !!causes &&
+        causes.has(operation.key)
+      );
+    };
 
     // Checks whether a reexecute's request is deferred until the query's in-flight request
     // completes, in which case the query is refetched then
@@ -201,11 +221,15 @@ export const cacheExchange =
         operations.set(operation.key, operation);
         inFlightOperations.add(operation.key);
         refetchOperations.delete(operation.key);
+        // A request that isn't a dependent query's refetch starts without causes
+        if (!operation.context._graphcacheDependent)
+          refetchCauses.delete(operation.key);
       } else if (operation.kind === 'teardown') {
         // Delete reference to operation if any exists to release it
         operations.delete(operation.key);
         results.delete(operation.key);
         lastResults.delete(operation.key);
+        refetchCauses.delete(operation.key);
         reexecutingOperations.delete(operation.key);
         inFlightOperations.delete(operation.key);
         refetchOperations.delete(operation.key);
@@ -289,14 +313,22 @@ export const cacheExchange =
       operations.set(operation.key, operation);
       updateDependencies(operation, result.dependencies);
 
+      // This is decided upon reading, since forwarding an operation may change it
+      const blockedRefetch = isBlockedRefetch(operation);
+      // The causes are kept for the query's request, and are otherwise settled by this read
+      if (
+        (blockedRefetch || cacheOutcome !== 'miss') &&
+        !inFlightOperations.has(operation.key)
+      )
+        refetchCauses.delete(operation.key);
+
       return {
         outcome: cacheOutcome,
         operation,
         data: result.data,
         dependencies: result.dependencies,
         hasNext: result.hasNext,
-        // This is decided upon reading, since forwarding an operation may change it
-        blockedRefetch: isBlockedRefetch(operation),
+        blockedRefetch,
       };
     };
 
@@ -539,6 +571,9 @@ export const cacheExchange =
           const cacheResult = updateCacheWithResult(result, pendingOperations);
           // Execute all dependent queries
           executePendingOperations(result.operation, pendingOperations, false);
+          // The causes of the query's request have been passed on to its dependent queries
+          if (!result.hasNext && result.operation.kind === 'query')
+            refetchCauses.delete(key);
           if (refetch) {
             // This result is older than the subscription results that deferred a request,
             // so the query is refetched
