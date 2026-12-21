@@ -204,4 +204,24 @@ describe('stringifyDocument ', () => {
         }"
       `);
   });
+
+  it('should keep strings when sanitizing adjacent block strings', () => {
+    expect(stringifyDocument('{ a(x: """a""" # c\n, y: """b""") }')).toBe(
+      '{ a(x: \n"""a""" \n, y: \n"""b""") }'
+    );
+  });
+
+  it('should sanitize documents with unclosed strings in linear time', () => {
+    const inputs = [
+      '"' + '\\\\'.repeat(50_000) + 'a',
+      '"\\'.repeat(50_000),
+      '"""' + '\\"""'.repeat(50_000),
+      '"'.repeat(100_001),
+    ];
+    for (const input of inputs) {
+      const start = performance.now();
+      stringifyDocument(input);
+      expect(performance.now() - start).toBeLessThan(500);
+    }
+  });
 });

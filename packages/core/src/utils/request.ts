@@ -29,15 +29,65 @@ export type KeyedDocumentNode = TypedDocumentNode & {
 };
 
 const SOURCE_NAME = 'gql';
-const GRAPHQL_STRING_RE = /("{3}[\s\S]*"{3}|"(?:\\.|[^"])*")/g;
 const REPLACE_CHAR_RE = /(?:#[^\n\r]+)?(?:[\r\n]+|$)/g;
 
-const replaceOutsideStrings = (str: string, idx: number): string =>
-  idx % 2 === 0 ? str.replace(REPLACE_CHAR_RE, '\n') : str;
+const QUOTE = 34; /* " */
+const BACKSLASH = 92; /* \ */
 
-/** Sanitizes a GraphQL document string by replacing comments and redundant newlines in it. */
-const sanitizeDocument = (node: string): string =>
-  node.split(GRAPHQL_STRING_RE).map(replaceOutsideStrings).join('').trim();
+const isBlockQuote = (str: string, idx: number): boolean =>
+  str.charCodeAt(idx) === QUOTE &&
+  str.charCodeAt(idx + 1) === QUOTE &&
+  str.charCodeAt(idx + 2) === QUOTE;
+
+/** Returns the index after the string that starts at `idx`, or `-1` if it isn't closed. */
+const findStringEnd = (str: string, idx: number, block: boolean): number => {
+  for (let i = idx + (block ? 3 : 1); i < str.length; i++) {
+    const char = str.charCodeAt(i);
+    if (char === BACKSLASH) {
+      // Block strings only escape `\"""`, while other strings escape any character
+      if (!block) i++;
+      else if (isBlockQuote(str, i + 1)) i += 3;
+    } else if (char === QUOTE && (!block || isBlockQuote(str, i))) {
+      return i + (block ? 3 : 1);
+    }
+  }
+  return -1;
+};
+
+/** Sanitizes a GraphQL document string by replacing comments and redundant newlines in it.
+ *
+ * @remarks
+ * Strings and block strings are kept as is. The document is scanned once, rather than
+ * being split with a regular expression, so that its run time stays linear for any input.
+ * Once a string isn't closed, no later string can be closed either, which is why an
+ * unclosed string stops the search for any further strings of the same kind.
+ */
+const sanitizeDocument = (node: string): string => {
+  let output = '';
+  let start = 0;
+  let canCloseBlock = true;
+  let canCloseString = true;
+  for (let idx = 0; idx < node.length; idx++) {
+    if (node.charCodeAt(idx) !== QUOTE) continue;
+    let end = -1;
+    if (canCloseBlock && isBlockQuote(node, idx)) {
+      end = findStringEnd(node, idx, true);
+      canCloseBlock = end !== -1;
+    }
+    if (end === -1 && canCloseString) {
+      end = findStringEnd(node, idx, false);
+      canCloseString = end !== -1;
+    }
+    if (end !== -1) {
+      output +=
+        node.slice(start, idx).replace(REPLACE_CHAR_RE, '\n') +
+        node.slice(idx, end);
+      start = end;
+      idx = end - 1;
+    }
+  }
+  return (output + node.slice(start).replace(REPLACE_CHAR_RE, '\n')).trim();
+};
 
 const prints: Map<DocumentNode | DefinitionNode, string> = new Map<
   DocumentNode | DefinitionNode,
