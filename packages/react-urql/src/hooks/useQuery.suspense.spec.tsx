@@ -1,13 +1,28 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { render, screen, act, cleanup } from '@testing-library/react';
-import { vi, expect, it, describe, afterEach, beforeAll } from 'vitest';
+import {
+  render,
+  screen,
+  act,
+  cleanup,
+  fireEvent,
+} from '@testing-library/react';
+import {
+  vi,
+  expect,
+  it,
+  describe,
+  afterEach,
+  beforeAll,
+  beforeEach,
+} from 'vitest';
 import { pipe, subscribe, makeSubject } from 'wonka';
 
 import {
   gql,
   Client,
+  CombinedError,
   Exchange,
   Operation,
   OperationResult,
@@ -161,5 +176,155 @@ describe('useQuery suspense cache recovery', () => {
     });
 
     expect(screen.getByText('gifts')).toBeTruthy();
+  });
+});
+
+describe('useQuery suspense errors', () => {
+  const itemQuery = gql`
+    query Item($id: ID!) {
+      item(id: $id)
+    }
+  `;
+
+  /** A client that only responds to queries when the test settles them */
+  function makeErrorClient() {
+    const requests: Record<string, number> = {};
+    const inFlight = new Map<string, Operation>();
+    const results = makeSubject<OperationResult>();
+
+    const responder: Exchange = () => ops$ => {
+      pipe(
+        ops$,
+        subscribe(op => {
+          const { id } = op.variables as { id: string };
+          if (op.kind === 'query') {
+            requests[id] = (requests[id] || 0) + 1;
+            inFlight.set(id, op);
+          } else {
+            inFlight.delete(id);
+          }
+        })
+      );
+      return results.source;
+    };
+
+    const client = new Client({
+      url: 'http://localhost:3000/graphql',
+      suspense: true,
+      exchanges: [responder],
+    });
+
+    const settle = (id: string, data?: any) =>
+      act(async () => {
+        const operation = inFlight.get(id);
+        if (!operation) return;
+        inFlight.delete(id);
+        results.next({
+          operation,
+          data,
+          error: data
+            ? undefined
+            : new CombinedError({ networkError: new Error('offline') }),
+          stale: false,
+          hasNext: false,
+        });
+      });
+
+    return { client, requests, settle };
+  }
+
+  const Item = ({ id, throws }: { id: string; throws?: boolean }) => {
+    const [state] = useQuery({ query: itemQuery, variables: { id } });
+    if (throws && state.error) throw state.error;
+    return <p>{`${id}: ${state.error ? 'error' : state.data.item}`}</p>;
+  };
+
+  class ErrorBoundary extends React.Component<
+    React.PropsWithChildren,
+    { error: Error | null }
+  > {
+    state: { error: Error | null } = { error: null };
+
+    static getDerivedStateFromError(error: Error) {
+      return { error };
+    }
+
+    render() {
+      return this.state.error ? (
+        <button onClick={() => this.setState({ error: null })}>retry</button>
+      ) : (
+        this.props.children
+      );
+    }
+  }
+
+  beforeEach(() => {
+    vi.spyOn(globalThis.console, 'error').mockImplementation(() => {
+      // do nothing
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('settles when several queries in a boundary fail one by one', async () => {
+    const { client, requests, settle } = makeErrorClient();
+    const ids = ['a', 'b', 'c'];
+
+    render(
+      <Provider value={client}>
+        <React.Suspense fallback={<p>loading</p>}>
+          {ids.map(id => (
+            <Item key={id} id={id} />
+          ))}
+        </React.Suspense>
+      </Provider>
+    );
+
+    for (const id of ids) {
+      expect(screen.getByText('loading')).toBeTruthy();
+      await settle(id);
+    }
+
+    expect(screen.queryByText('loading')).toBe(null);
+    for (const id of ids) {
+      expect(screen.getByText(`${id}: error`)).toBeTruthy();
+      // Once to render, and at most once more when the effect subscribes
+      expect(requests[id]).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('refetches after a reset when another query was pending', async () => {
+    const { client, requests, settle } = makeErrorClient();
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    render(
+      <Provider value={client}>
+        <ErrorBoundary>
+          <React.Suspense fallback={<p>loading a</p>}>
+            <Item id="a" throws />
+          </React.Suspense>
+        </ErrorBoundary>
+        <React.Suspense fallback={<p>loading b</p>}>
+          <Item id="b" />
+        </React.Suspense>
+      </Provider>
+    );
+
+    // `b` is still suspended while `a` throws to its error boundary
+    await settle('a');
+    expect(screen.getByText('loading b')).toBeTruthy();
+
+    const before = requests.a;
+    now += 5000;
+    await act(async () => fireEvent.click(screen.getByText('retry')));
+    expect(requests.a).toBeGreaterThan(before);
+    expect(screen.getByText('loading a')).toBeTruthy();
+
+    await settle('a', { item: 'recovered' });
+    expect(screen.getByText('a: recovered')).toBeTruthy();
   });
 });

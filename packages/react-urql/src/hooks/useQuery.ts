@@ -312,12 +312,12 @@ export function useQuery<
       }
 
       if (suspense && result != null && !('then' in result) && result.error) {
+        // Errors are evicted so that resetting an error boundary refetches them.
+        // But while other queries are suspended, React may discard this render
+        // and retry it. If that refetched the error, it'd suspend again, and
+        // several failing queries could keep evicting each other forever
         const errorResult = result;
-        queueMicrotask(() => {
-          if (cache.get(request.key) === errorResult) {
-            cache.clear(request.key);
-          }
-        });
+        queueMicrotask(() => cache.releaseError(request.key, errorResult));
       }
 
       return (result as OperationResult<Data, Variables>) || { fetching: true };
