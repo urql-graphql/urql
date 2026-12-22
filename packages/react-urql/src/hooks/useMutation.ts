@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { Sink } from 'wonka';
 import { pipe, onPush, filter, toPromise, take } from 'wonka';
 
 import type {
@@ -148,7 +149,7 @@ export function useMutation<
   Variables extends AnyVariables = AnyVariables,
 >(query: DocumentInput<Data, Variables>): UseMutationResponse<Data, Variables> {
   const isMounted = React.useRef(true);
-  const lastExecution = React.useRef(0);
+  const lastExecution = React.useRef<object | null>(null);
   const client = useClient();
 
   const [state, setState] =
@@ -165,14 +166,28 @@ export function useMutation<
       // The state is for the last mutation that was executed, so results of
       // prior executions, which may still be in-flight, must not update it.
       // This is checked on dispatch, since dispatches may be deferred
-      const execution = ++lastExecution.current;
+      const prior = lastExecution.current;
+      const execution = (lastExecution.current = {});
       const dispatchState = (state: UseMutationState<Data, Variables>) => {
         if (execution === lastExecution.current) setState(state);
       };
 
+      // During a Strict Mode remount, children may execute mutations before this
+      // component's effects have run again
+      isMounted.current = true;
+
       deferDispatch(dispatchState, { ...initialState, fetching: true });
       return pipe(
-        source,
+        (sink: Sink<OperationResult<Data, Variables>>) => {
+          try {
+            source(sink);
+          } catch (error) {
+            // The promise rejects, and the prior execution updates the state again
+            if (execution === lastExecution.current)
+              lastExecution.current = prior;
+            throw error;
+          }
+        },
         onPush(result => {
           if (isMounted.current) {
             deferDispatch(dispatchState, {

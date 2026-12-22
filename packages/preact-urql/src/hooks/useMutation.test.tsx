@@ -193,5 +193,32 @@ describe('useMutation', () => {
       act(() => first.next(result(1)));
       expect(state).toMatchObject({ fetching: false, data: 1 });
     });
+
+    it('updates with the prior execution when starting the last one throws', async () => {
+      const first = makeSubject<any>();
+      client.executeMutation
+        .mockReturnValueOnce(first.source)
+        .mockReturnValueOnce(() => {
+          throw new Error('test');
+        });
+      render(
+        h(Provider, {
+          value: client as any,
+          children: [h(MutationUser, { ...props })],
+        })
+      );
+      act(() => {
+        execute({ id: 1 });
+      });
+      let promise: any;
+      act(() => {
+        promise = execute({ id: 2 });
+      });
+      await expect(promise).rejects.toThrow('test');
+      expect(state).toMatchObject({ fetching: true, data: undefined });
+
+      act(() => first.next(result(1)));
+      expect(state).toMatchObject({ fetching: false, data: 1 });
+    });
   });
 });

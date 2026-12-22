@@ -225,6 +225,28 @@ describe('on overlapping executions', () => {
     expect(state).toMatchObject({ fetching: false, data: 1 });
   });
 
+  it('updates with the prior execution when starting the last one throws', async () => {
+    const first = makeSubject<any>();
+    client.executeMutation
+      .mockReturnValueOnce(first.source)
+      .mockReturnValueOnce(() => {
+        throw new Error('test');
+      });
+    renderer.create(<MutationUser {...props} />);
+    act(() => {
+      execute({ id: 1 });
+    });
+    let promise: any;
+    act(() => {
+      promise = execute({ id: 2 });
+    });
+    await expect(promise).rejects.toThrow('test');
+    expect(state).toMatchObject({ fetching: true, data: undefined });
+
+    act(() => first.next(result(1)));
+    expect(state).toMatchObject({ fetching: false, data: 1 });
+  });
+
   // In Strict Mode, a child's effects are remounted before the effects of the
   // component that owns the mutation
   it('starts fetching when a child executes during a Strict Mode remount', () => {
@@ -251,6 +273,33 @@ describe('on overlapping executions', () => {
     expect(state).toMatchObject({ fetching: true, data: undefined });
 
     act(() => second.next(result(2)));
+    expect(state).toMatchObject({ fetching: false, data: 2 });
+  });
+
+  it('keeps a synchronous result of a child executing during a Strict Mode remount', () => {
+    const first = makeSubject<any>();
+    client.executeMutation
+      .mockReturnValueOnce(first.source)
+      .mockReturnValueOnce(fromValue(result(2)));
+
+    const Child = ({ onMount }: { onMount: (variables: any) => void }) => {
+      React.useEffect(() => {
+        onMount({});
+      }, []);
+      return null;
+    };
+
+    const Parent = () => {
+      const [s, e] = useMutation<any, any>(props.query);
+      state = s;
+      return <Child onMount={e} />;
+    };
+
+    render(<Parent />, { wrapper: React.StrictMode });
+    expect(client.executeMutation).toBeCalledTimes(2);
+    expect(state).toMatchObject({ fetching: false, data: 2 });
+
+    act(() => first.next(result(1)));
     expect(state).toMatchObject({ fetching: false, data: 2 });
   });
 });

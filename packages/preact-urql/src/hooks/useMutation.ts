@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'preact/hooks';
+import type { Sink } from 'wonka';
 import { pipe, onPush, filter, toPromise, take } from 'wonka';
 
 import type {
@@ -148,7 +149,7 @@ export function useMutation<
   Variables extends AnyVariables = AnyVariables,
 >(query: DocumentInput<Data, Variables>): UseMutationResponse<Data, Variables> {
   const isMounted = useRef(true);
-  const lastExecution = useRef(0);
+  const lastExecution = useRef<object | null>(null);
   const client = useClient();
 
   const [state, setState] =
@@ -164,10 +165,20 @@ export function useMutation<
 
       // The state is for the last mutation that was executed, so results of
       // prior executions, which may still be in-flight, must not update it
-      const execution = ++lastExecution.current;
+      const prior = lastExecution.current;
+      const execution = (lastExecution.current = {});
       setState({ ...initialState, fetching: true });
       return pipe(
-        source,
+        (sink: Sink<OperationResult<Data, Variables>>) => {
+          try {
+            source(sink);
+          } catch (error) {
+            // The promise rejects, and the prior execution updates the state again
+            if (execution === lastExecution.current)
+              lastExecution.current = prior;
+            throw error;
+          }
+        },
         onPush(result => {
           if (isMounted.current && execution === lastExecution.current) {
             setState({

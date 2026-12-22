@@ -1,5 +1,5 @@
 import { OperationResult, OperationResultSource } from '@urql/core';
-import { readonly, watch } from 'vue';
+import { reactive, readonly, watch } from 'vue';
 import { vi, expect, it, beforeEach, describe } from 'vitest';
 
 vi.mock('./useClient.ts', async () => {
@@ -12,7 +12,7 @@ vi.mock('./useClient.ts', async () => {
 });
 
 import { fromValue, makeSubject } from 'wonka';
-import { createClient, gql } from '@urql/core';
+import { createClient, createRequest, gql } from '@urql/core';
 import { useMutation } from './useMutation';
 
 const client = createClient({ url: '/graphql', exchanges: [] });
@@ -188,5 +188,78 @@ describe('useMutation', () => {
       second.next(result(2));
       expect(readonly(mutation)).toMatchObject({ fetching: false, data: 2 });
     });
+
+    it('updates with the prior execution when starting the last one throws', async () => {
+      const first = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation')
+        .mockReturnValueOnce(first.source as OperationResultSource<any>)
+        .mockReturnValueOnce((() => {
+          throw new Error('test');
+        }) as any);
+      const mutation = useMutation('mutation { test }');
+      const state = readonly(mutation);
+      mutation.executeMutation({ id: 1 });
+      await expect(mutation.executeMutation({ id: 2 })).rejects.toThrow('test');
+      expect(state).toMatchObject({ fetching: true, data: undefined });
+
+      first.next(result(1));
+      expect(state).toMatchObject({ fetching: false, data: 1 });
+    });
+
+    it('applies the whole result when a synchronous watcher executes a mutation', async () => {
+      const first = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation')
+        .mockReturnValueOnce(
+          fromValue({
+            error: 'error 0',
+            operation: 'operation 0',
+            hasNext: false,
+          }) as OperationResultSource<any>
+        )
+        .mockReturnValueOnce(first.source as OperationResultSource<any>)
+        .mockReturnValueOnce(
+          makeSubject<any>().source as OperationResultSource<any>
+        );
+      const mutation = useMutation('mutation { test }');
+      await mutation.executeMutation({ id: 0 });
+      mutation.executeMutation({ id: 1 });
+
+      const stop = watch(
+        mutation.data,
+        () => {
+          stop();
+          mutation.executeMutation({ id: 2 });
+        },
+        { flush: 'sync' }
+      );
+
+      first.next({ data: 1, operation: 'operation 1', hasNext: false });
+      expect(readonly(mutation)).toMatchObject({
+        fetching: true,
+        data: 1,
+        error: undefined,
+        operation: 'operation 1',
+      });
+    });
+  });
+
+  it('creates requests with variables that a synchronous watcher updates', () => {
+    const executeMutation = vi
+      .spyOn(client, 'executeMutation')
+      .mockReturnValue(makeSubject<any>().source as OperationResultSource<any>);
+    const mutation = useMutation('mutation { test }');
+    const variables = reactive({ id: 1 });
+    watch(mutation.fetching, () => variables.id++, { flush: 'sync' });
+    mutation.executeMutation(variables);
+
+    const request = executeMutation.mock.calls[0][0];
+    expect(request.variables).toEqual({ id: 2 });
+    expect(request.key).toBe(createRequest(request.query, { id: 2 }).key);
+  });
+
+  it('stops fetching when a mutation fails to start', () => {
+    const mutation = useMutation('mutation { test }');
+    expect(() => mutation.executeMutation({ id: BigInt(1) })).toThrow();
+    expect(mutation.fetching.value).toBe(false);
   });
 });
