@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 
+import type { Source } from 'wonka';
 import { pipe, subscribe, onEnd } from 'wonka';
 import * as React from 'react';
 
@@ -20,6 +21,21 @@ import {
   computeNextState,
   hasDepsChanged,
 } from './state';
+
+// React 18 drops render-phase updates when it rebases updates that were skipped,
+// which may restore an earlier source with the same inputs. Hence, sources are
+// numbered in the order they've been created in. It's `null` while paused
+interface Execution<T> {
+  id: number;
+  source: Source<T> | null;
+}
+
+let nextExecutionId = 0;
+
+const createExecution = <T>(source: Source<T> | null): Execution<T> => ({
+  id: nextExecutionId++,
+  source,
+});
 
 /** Input arguments for the {@link useSubscription} hook.
  *
@@ -238,71 +254,136 @@ export function useSubscription<
   >(handler);
   handlerRef.current = handler;
 
-  const source = React.useMemo(
+  const execution = React.useMemo(
     () =>
-      !args.pause ? client.executeSubscription(request, args.context) : null,
+      createExecution(
+        !args.pause ? client.executeSubscription(request, args.context) : null
+      ),
     [client, request, args.pause, args.context]
   );
 
   const deps = [client, request, args.context, args.pause] as const;
 
   const [state, setState] = React.useState(
-    () => [source, { ...initialState, fetching: !!source }, deps] as const
+    () =>
+      [
+        execution,
+        { ...initialState, fetching: !!execution.source },
+        deps,
+      ] as const
   );
 
   let currentResult = state[1];
-  if (source !== state[0] && hasDepsChanged(state[2], deps)) {
+  if (
+    // While it's paused, inputs that change on every render mustn't cause a loop
+    execution.source !== state[0].source &&
+    (hasDepsChanged(state[2], deps) || execution.id > state[0].id)
+  ) {
     setState([
-      source,
-      (currentResult = computeNextState(state[1], { fetching: !!source })),
+      execution,
+      (currentResult = computeNextState(state[1], {
+        fetching: !!execution.source,
+      })),
       deps,
     ]);
   }
 
+  const lastExecution = React.useRef<typeof execution | null>(null);
+
   React.useEffect(() => {
-    const updateResult = (
-      result: Partial<UseSubscriptionState<Data, Variables>>
+    const execution = state[0];
+    const source = execution.source;
+
+    let isCurrent = true;
+    let isActive = !!source;
+    // When the effect is remounted, its source may have completed before
+    const isRemounted = execution === lastExecution.current;
+    lastExecution.current = execution;
+
+    // Updates `fetching` and applies a result, if there is one. Dispatches may
+    // be deferred, so whether the source is still active is checked when the
+    // update is handed to React, rather than when the result arrives
+    const dispatchUpdate = (
+      result: Partial<UseSubscriptionState<Data, Variables>> | null
     ) => {
-      deferDispatch(setState, state => {
-        const nextResult = computeNextState(state[1], result);
-        if (state[1] === nextResult) return state;
-        if (
+      // After a cleanup, `fetching` is up to the next effect, but a deferred
+      // result has still been received
+      if (!isCurrent && !result) return;
+
+      const fetching = isCurrent ? isActive : undefined;
+      setState(prevState => {
+        // React 18 drops the render-phase update above when it rebases updates
+        // that were skipped, so it may have to be applied here again
+        const state: typeof prevState =
+          fetching !== undefined && execution.id > prevState[0].id
+            ? [execution, computeNextState(prevState[1], { fetching }), deps]
+            : prevState;
+
+        // Results don't have a `fetching` flag, so it's compared separately. If
+        // a newer source has been queued, it's up to that source
+        const nextFetching =
+          fetching === undefined || state[0] !== execution
+            ? state[1].fetching
+            : fetching;
+        const prevResult = { ...state[1], fetching: false };
+        const nextResult = result
+          ? computeNextState(prevResult, result as Partial<typeof prevResult>)
+          : prevResult;
+        if (nextResult === prevResult && state[1].fetching === nextFetching)
+          return state;
+
+        const data =
+          result &&
           handlerRef.current &&
           nextResult.data != null &&
           state[1].data !== nextResult.data
-        ) {
-          nextResult.data = handlerRef.current(
-            state[1].data,
-            nextResult.data
-          ) as any;
-        }
+            ? (handlerRef.current(state[1].data, nextResult.data) as any)
+            : nextResult.data;
 
-        return [state[0], nextResult as any, state[2]];
+        return [
+          state[0],
+          { ...nextResult, data, fetching: nextFetching },
+          state[2],
+        ];
       });
     };
 
-    if (state[0]) {
-      return pipe(
-        state[0],
+    const subscription =
+      source &&
+      pipe(
+        source,
         onEnd(() => {
-          updateResult({ fetching: !!source });
+          isActive = false;
+          deferDispatch(dispatchUpdate, null);
         }),
-        subscribe(updateResult)
-      ).unsubscribe;
-    } else {
-      updateResult({ fetching: false });
-    }
+        subscribe(result => {
+          deferDispatch(dispatchUpdate, result as any);
+        })
+      );
+
+    if (isRemounted) deferDispatch(dispatchUpdate, null);
+
+    return () => {
+      isCurrent = false;
+      if (subscription) subscription.unsubscribe();
+    };
   }, [state[0]]);
 
   // This is the imperative execute function passed to the user
   const executeSubscription = React.useCallback(
     (opts?: Partial<OperationContext>) => {
-      const source = client.executeSubscription(request, {
-        ...args.context,
-        ...opts,
-      });
+      const execution = createExecution(
+        client.executeSubscription(request, {
+          ...args.context,
+          ...opts,
+        })
+      );
 
-      deferDispatch(setState, state => [source, state[1], deps]);
+      deferDispatch(setState, state => [
+        execution,
+        state[1].fetching ? state[1] : { ...state[1], fetching: true },
+        deps,
+      ]);
     },
     [client, request, args.context, args.pause]
   );
