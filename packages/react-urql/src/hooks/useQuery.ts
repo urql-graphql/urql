@@ -397,6 +397,8 @@ export function useQuery<
     };
 
     if (source) {
+      cache.commit(request.key);
+
       const subscription = pipe(
         source,
         onEnd(() => {
