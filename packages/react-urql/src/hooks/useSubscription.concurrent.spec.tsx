@@ -524,4 +524,44 @@ describe('useSubscription with createRoot', () => {
     await tick();
     expect(container.textContent).toBe('A-false');
   });
+
+  it('may be paused with a context that changes on every render', async () => {
+    const { client, operations, container, root } = setup();
+    const activeContext = {};
+    let setContext: (context: object | null) => void;
+
+    const Events = () => {
+      const [context, _setContext] = React.useState<object | null>(
+        activeContext
+      );
+      setContext = _setContext;
+      const [state] = useSubscription({
+        query: EventSubscription,
+        variables: { id: 'a' },
+        pause: !context,
+        context: context || {},
+      });
+      return <>{String(state.fetching)}</>;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    expect(container.textContent).toBe('true');
+    flushSync(() => setContext(null));
+    await tick();
+    expect(container.textContent).toBe('false');
+    flushSync(() => setContext(activeContext));
+    await tick();
+    expect(container.textContent).toBe('true');
+    expect(operations.map(op => op.kind)).toEqual([
+      'subscription',
+      'teardown',
+      'subscription',
+    ]);
+  });
 });
