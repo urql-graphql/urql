@@ -2,19 +2,27 @@ import type { Client } from '@urql/core';
 import { createContext, useContext } from 'solid-js';
 
 export const Context = createContext<Client>();
-export const Provider = Context.Provider;
+
+/** Provides a {@link Client} to `createQuery`, `createMutation` and `createSubscription`.
+ *
+ * @remarks
+ * In Solid 2 a context is its own provider, so `Provider` is the context itself:
+ * `<Provider value={client}>...</Provider>`.
+ */
+export const Provider = Context;
 
 export type UseClient = () => Client;
 export const useClient: UseClient = () => {
-  const client = useContext(Context);
+  try {
+    return useContext(Context);
+  } catch (error) {
+    if (process.env.NODE_ENV !== 'production') {
+      const message =
+        "No client has been specified using urql's Provider. please create a client and add a Provider.";
+      console.error(message);
+      throw new Error(message);
+    }
 
-  if (process.env.NODE_ENV !== 'production' && client === undefined) {
-    const error =
-      "No client has been specified using urql's Provider. please create a client and add a Provider.";
-
-    console.error(error);
-    throw new Error(error);
+    throw error;
   }
-
-  return client!;
 };

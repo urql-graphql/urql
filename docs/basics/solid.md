@@ -7,6 +7,8 @@ order: 3
 
 This guide covers how to install and setup `@urql/solid` and the `Client`, as well as query and mutate data with Solid. The `@urql/solid` package provides reactive primitives that integrate seamlessly with Solid's fine-grained reactivity system.
 
+> **Note:** `@urql/solid` 2.x requires Solid 2 (`solid-js@^2`). Use `@urql/solid` 1.x with Solid 1.
+>
 > **Note:** This guide is for client-side SolidJS applications. If you're building a SolidStart application with SSR, see the [SolidStart guide](./solid-start.md) instead. The packages use different APIs optimized for their respective use cases.
 
 ## Getting started
@@ -16,11 +18,11 @@ This guide covers how to install and setup `@urql/solid` and the `Client`, as we
 Installing `@urql/solid` is quick and you won't need any other packages to get started with at first. We'll install the package with our package manager of choice.
 
 ```sh
-yarn add @urql/solid graphql
+yarn add @urql/solid @urql/core graphql
 # or
-npm install --save @urql/solid graphql
+npm install --save @urql/solid @urql/core graphql
 # or
-pnpm add @urql/solid graphql
+pnpm add @urql/solid @urql/core graphql
 ```
 
 Most libraries related to GraphQL also need the `graphql` package to be installed as a peer dependency, so that they can adapt to your specific versioning requirements. That's why we'll need to install `graphql` alongside `@urql/solid`.
@@ -61,10 +63,10 @@ const client = createClient({
 
 ### Providing the `Client`
 
-To make use of the `Client` in Solid we will have to provide it via Solid's Context API. This may be done with the help of the `Provider` export.
+To make use of the `Client` in Solid we will have to provide it via Solid's Context API. This may be done with the help of the `Provider` export, which is the context itself, since a Solid 2 context is its own provider.
 
 ```jsx
-import { render } from 'solid-js/web';
+import { render } from '@solidjs/web';
 import { createClient, Provider, cacheExchange, fetchExchange } from '@urql/solid';
 
 const client = createClient({
@@ -92,7 +94,7 @@ The `@urql/solid` package offers a `createQuery` primitive that integrates with 
 For the following examples, we'll imagine that we're querying data from a GraphQL API that contains todo items. Let's dive right into it!
 
 ```jsx
-import { Suspense, For } from 'solid-js';
+import { Loading, For } from 'solid-js';
 import { gql } from '@urql/core';
 import { createQuery } from '@urql/solid';
 
@@ -111,18 +113,18 @@ const Todos = () => {
   });
 
   return (
-    <Suspense fallback={<p>Loading...</p>}>
+    <Loading fallback={<p>Loading...</p>}>
       <ul>
-        <For each={result().data.todos}>
-          {(todo) => <li>{todo.title}</li>}
-        </For>
+        <For each={result.data?.todos ?? []}>{todo => <li>{todo.title}</li>}</For>
       </ul>
-    </Suspense>
+    </Loading>
   );
 };
 ```
 
-Here we have implemented our first GraphQL query to fetch todos. We see that `createQuery` accepts options and returns a tuple. In this case we've set the `query` option to our GraphQL query. The tuple we then get in return is an array where the first item is an accessor function that returns the result object.
+Here we have implemented our first GraphQL query to fetch todos. We see that `createQuery` accepts options and returns a tuple. In this case we've set the `query` option to our GraphQL query. The tuple we then get in return is an array where the first item is a reactive store holding the result. Read its properties directly (`result.data`, `result.fetching`) where they're used, and don't destructure it, so that reads stay reactive.
+
+When the `Client` (or the query's `context`) has `suspense: true`, reading `result.data` suspends until a result arrives, and the closest `<Loading>` boundary shows its fallback. Without suspense, `result.data` is `undefined` until the first result, and `result.fetching` tells us that a result is pending.
 
 The result object contains several properties. The `fetching` field indicates whether the query is loading data, `data` contains the actual `data` from the API's result, and `error` is set when either the request to the API has failed or when our API result contained some `GraphQLError`s, which we'll get into later on the ["Errors" page](./errors.md).
 
@@ -140,7 +142,7 @@ const TodosListQuery = gql`
   }
 `;
 
-const Todos = (props) => {
+const Todos = props => {
   const [result] = createQuery({
     query: TodosListQuery,
     variables: () => ({ from: props.from, limit: props.limit }),
@@ -153,7 +155,7 @@ const Todos = (props) => {
 The `variables` option can be passed as a static object or as an accessor function that returns the variables. When using an accessor, the query will automatically re-execute when the variables change.
 
 ```jsx
-import { Suspense, For, createSignal } from 'solid-js';
+import { Loading, For, createSignal } from 'solid-js';
 import { gql } from '@urql/core';
 import { createQuery } from '@urql/solid';
 
@@ -177,13 +179,11 @@ const Todos = () => {
 
   return (
     <div>
-      <Suspense fallback={<p>Loading...</p>}>
+      <Loading fallback={<p>Loading...</p>}>
         <ul>
-          <For each={result().data.todos}>
-            {(todo) => <li>{todo.title}</li>}
-          </For>
+          <For each={result.data?.todos ?? []}>{todo => <li>{todo.title}</li>}</For>
         </ul>
-      </Suspense>
+      </Loading>
       <button onClick={() => setFrom(f => f + 10)}>Next Page</button>
     </div>
   );
@@ -199,9 +199,9 @@ In some cases we may want `createQuery` to execute a query when a pre-condition 
 The `createQuery` primitive accepts a `pause` option that temporarily stops the query from executing.
 
 ```jsx
-const Todos = (props) => {
+const Todos = props => {
   const shouldPause = () => props.from == null || props.limit == null;
-  
+
   const [result] = createQuery({
     query: TodosListQuery,
     variables: () => ({ from: props.from, limit: props.limit }),
@@ -212,7 +212,7 @@ const Todos = (props) => {
 };
 ```
 
-Now whenever the mandatory variables aren't supplied the query won't be executed. This also means that `result().data` won't change, which means we'll still have access to our old data even though the variables may have changed.
+Now whenever the mandatory variables aren't supplied the query won't be executed. This also means that `result.data` won't change, which means we'll still have access to our old data even though the variables may have changed.
 
 ### Request Policies
 
@@ -265,13 +265,11 @@ const Todos = () => {
 
   return (
     <div>
-      <Suspense fallback={<p>Loading...</p>}>
+      <Loading fallback={<p>Loading...</p>}>
         <ul>
-          <For each={result().data.todos}>
-            {(todo) => <li>{todo.title}</li>}
-          </For>
+          <For each={result.data?.todos ?? []}>{todo => <li>{todo.title}</li>}</For>
         </ul>
-      </Suspense>
+      </Loading>
       <button onClick={refresh}>Refresh</button>
     </div>
   );
@@ -294,27 +292,27 @@ import { createMutation } from '@urql/solid';
 
 const UpdateTodo = gql`
   mutation ($id: ID!, $title: String!) {
-    updateTodo (id: $id, title: $title) {
+    updateTodo(id: $id, title: $title) {
       id
       title
     }
   }
 `;
 
-const Todo = (props) => {
+const Todo = props => {
   const [result, updateTodo] = createMutation(UpdateTodo);
 
-  const handleSubmit = (newTitle) => {
+  const handleSubmit = newTitle => {
     updateTodo({ id: props.id, title: newTitle });
   };
 
   return (
     <div>
-      <Show when={result().fetching}>
+      <Show when={result.fetching}>
         <p>Updating...</p>
       </Show>
-      <Show when={result().error}>
-        <p>Error: {result().error.message}</p>
+      <Show when={result.error}>
+        <p>Error: {result.error.message}</p>
       </Show>
       {/* Your form UI here */}
     </div>
@@ -322,23 +320,23 @@ const Todo = (props) => {
 };
 ```
 
-Similar to `createQuery`, `createMutation` returns a tuple. The first item is an accessor that returns the result object containing `fetching`, `error`, and `data` — identical to query results. The second item is the execute function that triggers the mutation.
+Similar to `createQuery`, `createMutation` returns a tuple. The first item is a reactive store holding the result containing `fetching`, `error`, and `data` — identical to query results. The second item is the execute function that triggers the mutation.
 
 Unlike `createQuery`, `createMutation` doesn't execute automatically. We must call the execute function with the mutation variables.
 
 ### Using the mutation result
 
-The mutation result is available both through the reactive accessor and through the promise returned by the execute function.
+The mutation result is available both through the reactive store and through the promise returned by the execute function.
 
 ```jsx
-const Todo = (props) => {
+const Todo = props => {
   const [result, updateTodo] = createMutation(UpdateTodo);
 
-  const handleSubmit = (newTitle) => {
+  const handleSubmit = newTitle => {
     const variables = { id: props.id, title: newTitle };
-    
-    updateTodo(variables).then((result) => {
-      // The result is almost identical to result() from the accessor
+
+    updateTodo(variables).then(result => {
+      // The result is almost identical to the `result` store
       // It is an OperationResult.
       if (!result.error) {
         console.log('Todo updated!', result.data);
@@ -348,7 +346,7 @@ const Todo = (props) => {
 
   return (
     <div>
-      <Show when={result().fetching}>
+      <Show when={result.fetching}>
         <p>Updating...</p>
       </Show>
       {/* Your form UI here */}
@@ -357,7 +355,7 @@ const Todo = (props) => {
 };
 ```
 
-The reactive accessor is useful when your UI needs to display progress on the mutation, and the returned promise is particularly useful for side effects that run after the mutation completes.
+The reactive store is useful when your UI needs to display progress on the mutation, and the returned promise is particularly useful for side effects that run after the mutation completes.
 
 ### Handling mutation errors
 
@@ -366,13 +364,13 @@ The promise returned by the execute function will never reject. Instead it will 
 If you're checking for errors, you should use `result.error`, which will be set to a `CombinedError` when any kind of errors occurred while executing your mutation. [Read more about errors on our "Errors" page.](./errors.md)
 
 ```jsx
-const Todo = (props) => {
+const Todo = props => {
   const [result, updateTodo] = createMutation(UpdateTodo);
 
-  const handleSubmit = (newTitle) => {
+  const handleSubmit = newTitle => {
     const variables = { id: props.id, title: newTitle };
-    
-    updateTodo(variables).then((result) => {
+
+    updateTodo(variables).then(result => {
       if (result.error) {
         console.error('Oh no!', result.error);
       }
@@ -411,14 +409,14 @@ const TodoSubscription = () => {
 
   return (
     <div>
-      <Show when={result().fetching}>
+      <Show when={result.fetching}>
         <p>Waiting for updates...</p>
       </Show>
-      <Show when={result().error}>
-        <p>Error: {result().error.message}</p>
+      <Show when={result.error}>
+        <p>Error: {result.error.message}</p>
       </Show>
-      <Show when={result().data}>
-        <p>New todo: {result().data.newTodos.title}</p>
+      <Show when={result.data}>
+        <p>New todo: {result.data.newTodos.title}</p>
       </Show>
     </div>
   );
@@ -430,15 +428,10 @@ const TodoSubscription = () => {
 Unlike queries and mutations, subscriptions can emit multiple results over time. You can use a `handler` function to accumulate or process subscription events:
 
 ```jsx
-import { createSignal } from 'solid-js';
+import { For } from 'solid-js';
 
 const TodoSubscription = () => {
-  const [todos, setTodos] = createSignal([]);
-
-  const handleSubscription = (previousData, newData) => {
-    setTodos(current => [...current, newData.newTodos]);
-    return newData;
-  };
+  const handleSubscription = (previousTodos = [], newData) => [...previousTodos, newData.newTodos];
 
   const [result] = createSubscription(
     {
@@ -449,15 +442,13 @@ const TodoSubscription = () => {
 
   return (
     <ul>
-      <For each={todos()}>
-        {(todo) => <li>{todo.title}</li>}
-      </For>
+      <For each={result.data ?? []}>{todo => <li>{todo.title}</li>}</For>
     </ul>
   );
 };
 ```
 
-The handler function receives the previous data and the new data from the subscription, allowing you to accumulate results or transform them as needed.
+The handler function receives the previous data and the new data from the subscription, and what it returns becomes `result.data`, allowing you to accumulate results or transform them as needed.
 
 ## Reading on
 

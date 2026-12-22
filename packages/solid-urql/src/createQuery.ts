@@ -7,18 +7,17 @@ import {
   createRequest,
 } from '@urql/core';
 import {
-  batch,
-  createComputed,
+  createEffect,
   createMemo,
-  createResource,
   createSignal,
+  createStore,
   onCleanup,
+  untrack,
 } from 'solid-js';
-import { createStore, produce, reconcile } from 'solid-js/store';
 import { useClient } from './context';
-import { type MaybeAccessor, asAccessor } from './utils';
-import type { Source, Subscription } from 'wonka';
-import { onEnd, pipe, subscribe } from 'wonka';
+import { type MaybeAccessor, asAccessor, updateData } from './utils';
+import type { Source } from 'wonka';
+import { filter, onEnd, pipe, subscribe, take } from 'wonka';
 
 /** Triggers {@link createQuery} to execute a new GraphQL query operation.
  *
@@ -148,8 +147,9 @@ export type CreateQueryResult<
  * for the query, and changes when your input `args` change.
  *
  * Additionally, if the `suspense` option is enabled on the `Client`,
- * the `createQuery` hook will suspend instead of indicating that it’s
- * waiting for a result via {@link CreateQueryState.fetching}.
+ * reading `data` suspends (inside a `<Loading>` boundary) until a result
+ * arrives, instead of indicating that it’s waiting for a result via
+ * {@link CreateQueryState.fetching}.
  *
  * @example
  * ```tsx
@@ -179,10 +179,6 @@ export const createQuery = <
   const getRequestPolicy = asAccessor(args.requestPolicy);
   const getVariables = asAccessor(args.variables);
 
-  const [source, setSource] = createSignal<
-    Source<OperationResult<Data, Variables>> | undefined
-  >(undefined, { equals: false });
-
   // Combine suspense param coming from context and client with context being priority
   const isSuspense = createMemo(() => {
     const ctx = getContext();
@@ -193,121 +189,9 @@ export const createQuery = <
     return client.suspense;
   });
 
-  const request = createRequest(args.query, getVariables() as any);
-  const context: Partial<OperationContext> = {
-    requestPolicy: getRequestPolicy(),
-    ...getContext(),
-  };
-  const operation = client.createRequestOperation('query', request, context);
-  const initialResult: CreateQueryState<Data, Variables> = {
-    operation: operation,
-    fetching: false,
-    data: undefined,
-    error: undefined,
-    extensions: undefined,
-    hasNext: false,
-    stale: false,
-  };
-
-  const [result, setResult] =
-    createStore<CreateQueryState<Data, Variables>>(initialResult);
-
-  createComputed(() => {
-    if (getPause() === true) {
-      setSource(undefined);
-      return;
-    }
-
-    const request = createRequest(args.query, getVariables() as any);
-    const context: Partial<OperationContext> = {
-      requestPolicy: getRequestPolicy(),
-      ...getContext(),
-    };
-
-    setSource(() => client.executeQuery(request, context));
-  });
-
-  createComputed(() => {
-    const s = source();
-    if (s === undefined) {
-      setResult(
-        produce(draft => {
-          draft.fetching = false;
-          draft.stale = false;
-          draft.hasNext = false;
-        })
-      );
-
-      return;
-    }
-
-    setResult(
-      produce(draft => {
-        draft.fetching = true;
-        draft.stale = false;
-        draft.hasNext = false;
-      })
-    );
-
-    onCleanup(
-      pipe(
-        s,
-        onEnd(() => {
-          setResult(
-            produce(draft => {
-              draft.fetching = false;
-              draft.stale = false;
-              draft.hasNext = false;
-            })
-          );
-        }),
-        subscribe(res => {
-          batch(() => {
-            setResult('data', reconcile(res.data));
-            setResult(
-              produce(draft => {
-                draft.stale = !!res.stale;
-                draft.fetching = false;
-                draft.error = res.error;
-                draft.operation = res.operation;
-                draft.extensions = res.extensions;
-                draft.hasNext = res.hasNext;
-              })
-            );
-          });
-        })
-      ).unsubscribe
-    );
-  });
-
-  const [dataResource, { refetch }] = createResource<
-    CreateQueryState<Data, Variables>,
-    Source<OperationResult<Data, Variables>> | undefined
-  >(source, source => {
-    let sub: Subscription | void;
-    if (source === undefined) {
-      return Promise.resolve(result);
-    }
-
-    return new Promise<CreateQueryState<Data, Variables>>(resolve => {
-      let hasResult = false;
-      sub = pipe(
-        source,
-        subscribe(() => {
-          if (!result.fetching && !result.stale) {
-            if (sub) sub.unsubscribe();
-            hasResult = true;
-            resolve(result);
-          }
-        })
-      );
-      if (hasResult) {
-        sub.unsubscribe();
-      }
-    });
-  });
-
-  const executeQuery: CreateQueryExecute = opts => {
+  const execute = (
+    opts?: Partial<OperationContext>
+  ): Execution<Data, Variables> => {
     const request = createRequest(args.query, getVariables() as any);
     const context: Partial<OperationContext> = {
       requestPolicy: getRequestPolicy(),
@@ -315,10 +199,113 @@ export const createQuery = <
       ...opts,
     };
 
-    setSource(() => client.executeQuery(request, context));
-    if (isSuspense()) {
-      refetch();
+    return { source: client.executeQuery(request, context) };
+  };
+
+  // The operation currently executed, or `undefined` while paused.
+  // It's recomputed when the arguments change and overwritten by `executeQuery`.
+  const [execution, setExecution] = createSignal<
+    Execution<Data, Variables> | undefined
+  >(() => (getPause() === true ? undefined : execute()), { equals: false });
+
+  // The initial state is a snapshot of the arguments on creation.
+  const initialResult = untrack((): CreateQueryState<Data, Variables> => {
+    const request = createRequest(args.query, getVariables() as any);
+    const context: Partial<OperationContext> = {
+      requestPolicy: getRequestPolicy(),
+      ...getContext(),
+    };
+
+    return {
+      operation: client.createRequestOperation('query', request, context),
+      fetching: getPause() !== true,
+      data: undefined,
+      error: undefined,
+      extensions: undefined,
+      hasNext: false,
+      stale: false,
+    };
+  });
+
+  const [result, setResult] =
+    createStore<CreateQueryState<Data, Variables>>(initialResult);
+
+  createEffect(execution, current => {
+    if (current === undefined) {
+      setResult(draft => {
+        draft.fetching = false;
+        draft.stale = false;
+        draft.hasNext = false;
+      });
+
+      return;
     }
+
+    setResult(draft => {
+      draft.fetching = true;
+      draft.stale = false;
+      draft.hasNext = false;
+    });
+
+    const applyResult = (res: OperationResult<Data, Variables>) => {
+      setResult(draft => {
+        updateData(draft, res.data);
+        draft.stale = !!res.stale;
+        draft.fetching = false;
+        draft.error = res.error;
+        draft.operation = res.operation;
+        draft.extensions = res.extensions;
+        draft.hasNext = res.hasNext;
+      });
+    };
+
+    let received = false;
+    const subscription = pipe(
+      current.source,
+      onEnd(() => {
+        setResult(draft => {
+          draft.fetching = false;
+          draft.stale = false;
+          draft.hasNext = false;
+        });
+      }),
+      subscribe(res => {
+        received = true;
+        applyResult(res);
+      })
+    );
+
+    // With suspense, this effect is held until a `<Loading>` boundary resolves,
+    // so the result that resolved it may have been delivered before we subscribed.
+    if (!received && current.result !== undefined) {
+      applyResult(current.result);
+    }
+
+    return subscription.unsubscribe;
+  });
+
+  // With suspense, `data` is read through this async memo, which stays pending
+  // until the current operation delivers a fresh result.
+  const ready = createMemo((): true | Promise<true> => {
+    const current = execution();
+    if (current === undefined || !isSuspense()) return true;
+
+    return new Promise<true>(resolve => {
+      const subscription = pipe(
+        current.source,
+        filter(res => !res.stale),
+        take(1),
+        subscribe(res => {
+          current.result = res;
+          resolve(true);
+        })
+      );
+      onCleanup(subscription.unsubscribe);
+    });
+  });
+
+  const executeQuery: CreateQueryExecute = opts => {
+    setExecution(() => execute(opts));
   };
 
   const handler = {
@@ -326,15 +313,23 @@ export const createQuery = <
       target: CreateQueryState<Data, Variables>,
       prop: keyof CreateQueryState<Data, Variables>
     ): any {
-      if (isSuspense() && prop === 'data') {
-        const resource = dataResource();
-        if (resource === undefined) return undefined;
-      }
-
+      if (prop === 'data' && isSuspense()) ready();
       return Reflect.get(target, prop);
     },
   };
 
   const proxy = new Proxy(result, handler);
   return [proxy, executeQuery];
+};
+
+/** A wrapper around an executed operation’s source.
+ *
+ * @remarks
+ * {@link OperationResultSource} is thenable, so it can't be returned from a
+ * Solid computation as is: Solid would wait for it like a promise.
+ */
+type Execution<Data, Variables extends AnyVariables> = {
+  source: Source<OperationResult<Data, Variables>>;
+  /** The first fresh result, recorded when suspense waits for it. */
+  result?: OperationResult<Data, Variables>;
 };
