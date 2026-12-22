@@ -146,6 +146,23 @@ const addAuthAttemptToOperation = (
     authAttempt,
   });
 
+const toHeadersObject = (
+  init: HeadersInit | undefined
+): Record<string, string> | undefined => {
+  if (!init || (!Array.isArray(init) && typeof init.forEach !== 'function'))
+    return init as Record<string, string> | undefined;
+  const headers: Record<string, string> = {};
+  const append = (value: string, key: string) => {
+    headers[key] = headers[key] ? `${headers[key]},${value}` : value;
+  };
+  if (Array.isArray(init)) {
+    for (const [key, value] of init) append(value, key);
+  } else {
+    (init as Headers).forEach(append);
+  }
+  return headers;
+};
+
 /** Creates an `Exchange` handling control flow for authentication.
  *
  * @param init - An initializer function that returns an {@link AuthConfig} wrapped in a `Promise`.
@@ -271,7 +288,7 @@ export function authExchange(
                   fetchOptions: {
                     ...fetchOptions,
                     headers: {
-                      ...fetchOptions.headers,
+                      ...toHeadersObject(fetchOptions.headers),
                       ...headers,
                     },
                   },
