@@ -215,10 +215,10 @@ describe('useQuery suspense errors', () => {
       exchanges: [responder],
     });
 
-    const respond = (id: string, data?: any) => {
+    const respond = (id: string, data?: any, hasNext = false) => {
       const operation = inFlight.get(id);
       if (!operation) return;
-      inFlight.delete(id);
+      if (!hasNext) inFlight.delete(id);
       results.next({
         operation,
         data,
@@ -226,7 +226,7 @@ describe('useQuery suspense errors', () => {
           ? undefined
           : new CombinedError({ networkError: new Error('offline') }),
         stale: false,
-        hasNext: false,
+        hasNext,
       });
     };
 
@@ -346,6 +346,70 @@ describe('useQuery suspense errors', () => {
     }
   });
 
+  it('settles when queries fail after a first, incomplete result', async () => {
+    const { client, requests, respond, settle } = makeErrorClient();
+    const ids = ['a', 'b', 'c'];
+    vi.spyOn(Date, 'now').mockImplementation(() => 0);
+
+    render(
+      <Provider value={client}>
+        <React.Suspense fallback={<p>loading</p>}>
+          {ids.map(id => (
+            <Item key={id} id={id} />
+          ))}
+        </React.Suspense>
+      </Provider>
+    );
+
+    for (let i = 0; i < 60 && screen.queryByText('loading'); i++) {
+      const id = ids[i % 3];
+      await act(async () => {
+        respond(id, { item: 'item' }, true);
+        await Promise.resolve();
+        respond(id);
+      });
+    }
+
+    expect(screen.queryByText('loading')).toBe(null);
+    for (const id of ids) {
+      await settle(id);
+      expect(screen.getByText(`${id}: error`)).toBeTruthy();
+      expect(requests[id]).toBeLessThanOrEqual(12);
+    }
+  });
+
+  it('keeps backing off when a query takes long to fail again', async () => {
+    const { client, settle } = makeErrorClient();
+    const cache = getCacheForClient(client);
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const App = ({ ids }: { ids: string[] }) => (
+      <Provider value={client}>
+        <Separate ids={ids} />
+      </Provider>
+    );
+
+    // `b` remains suspended
+    const { rerender } = render(<App ids={['a', 'b']} />);
+    await settle('a');
+    now += 1000;
+    await act(async () => fireEvent.click(screen.getByText('retry')));
+    expect(screen.getByText('loading a')).toBeTruthy();
+
+    // Another query renders while `a` is in-flight
+    now += 100000;
+    rerender(<App ids={['a', 'b', 'c']} />);
+    await settle('a');
+
+    now += 1999;
+    rerender(<App ids={['a', 'b', 'c', 'd']} />);
+    expect(cache.get(itemKey('a'))).toMatchObject({ error: {} });
+    now += 1;
+    rerender(<App ids={['a', 'b', 'c', 'd', 'e']} />);
+    expect(cache.get(itemKey('a'))).toBe(undefined);
+  });
+
   // React yields while rendering slow siblings, so errors may be evicted before
   // another component of the same render reads them
   it('settles when several slow components share failing queries', async () => {
@@ -376,9 +440,9 @@ describe('useQuery suspense errors', () => {
         </Provider>
       );
 
-      while (!container.textContent) await wait(10);
-      expect(container.textContent).toBe('loading');
       const end = Date.now() + 10000;
+      while (!container.textContent && Date.now() < end) await wait(10);
+      expect(container.textContent).toBe('loading');
       while (container.textContent === 'loading' && Date.now() < end) {
         respond('a');
         await wait(10);
