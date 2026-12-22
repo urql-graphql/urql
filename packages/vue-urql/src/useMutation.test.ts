@@ -62,4 +62,52 @@ describe('useMutation', () => {
     expect(mutation.error.value).toBe(undefined);
     expect(mutation.data.value).toHaveProperty('test', true);
   });
+
+  describe('on overlapping executions', () => {
+    const result = (data: any, hasNext = false) => ({ data, hasNext });
+
+    const executeTwice = () => {
+      const first = makeSubject<any>();
+      const second = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation')
+        .mockReturnValueOnce(first.source as OperationResultSource<any>)
+        .mockReturnValueOnce(second.source as OperationResultSource<any>);
+      const mutation = useMutation(gql`
+        mutation {
+          test
+        }
+      `);
+      const promises = [
+        mutation.executeMutation({ id: 1 }),
+        mutation.executeMutation({ id: 2 }),
+      ];
+      return { first, second, promises, state: readonly(mutation) };
+    };
+
+    it('keeps fetching until the last execution has a result', () => {
+      const { first, second, state } = executeTwice();
+
+      first.next(result(1));
+      expect(state).toMatchObject({ fetching: true, data: undefined });
+
+      second.next(result(2));
+      expect(state).toMatchObject({ fetching: false, data: 2 });
+    });
+
+    it('ignores results of prior executions that arrive last', async () => {
+      const { first, second, promises, state } = executeTwice();
+
+      second.next(result(2));
+      first.next(result('partial', true));
+      expect(state).toMatchObject({ fetching: false, data: 2 });
+      first.next(result(1));
+      expect(state).toMatchObject({ fetching: false, data: 2 });
+
+      // The promises still resolve to the result of their own execution
+      expect(await Promise.all(promises)).toMatchObject([
+        { data: 1 },
+        { data: 2 },
+      ]);
+    });
+  });
 });

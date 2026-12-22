@@ -72,7 +72,8 @@ export interface UseMutationState<
  *
  * Once the mutation response comes back from the API, its
  * returned promise will resolve to the mutation’s {@link OperationResult}
- * and the {@link UseMutationState} will be updated with the result.
+ * and the {@link UseMutationState} will be updated with the result, unless
+ * the mutation has been executed again in the meantime.
  *
  * @example
  * ```ts
@@ -147,6 +148,7 @@ export function useMutation<
   Variables extends AnyVariables = AnyVariables,
 >(query: DocumentInput<Data, Variables>): UseMutationResponse<Data, Variables> {
   const isMounted = useRef(true);
+  const lastExecution = useRef(0);
   const client = useClient();
 
   const [state, setState] =
@@ -154,6 +156,9 @@ export function useMutation<
 
   const executeMutation = useCallback(
     (variables: Variables, context?: Partial<OperationContext>) => {
+      // The state is for the last mutation that was executed, so results of
+      // prior executions, which may still be in-flight, must not update it
+      const execution = ++lastExecution.current;
       setState({ ...initialState, fetching: true });
       return pipe(
         client.executeMutation<Data, Variables>(
@@ -161,7 +166,7 @@ export function useMutation<
           context || {}
         ),
         onPush(result => {
-          if (isMounted.current) {
+          if (isMounted.current && execution === lastExecution.current) {
             setState({
               fetching: false,
               stale: result.stale,

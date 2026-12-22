@@ -75,7 +75,8 @@ export interface UseMutationResponse<T, V extends AnyVariables = AnyVariables> {
    *
    * Once the mutation response comes back from the API, its
    * returned promise will resolve to the mutation’s {@link OperationResult}
-   * and the {@link UseMutationResponse} will be updated with the result.
+   * and the {@link UseMutationResponse} will be updated with the result, unless
+   * the mutation has been executed again in the meantime.
    *
    * @example
    * ```ts
@@ -143,6 +144,8 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
   const { fetching, operation, extensions, stale, error, hasNext } =
     useRequestState<T, V>();
 
+  let lastExecution = 0;
+
   return {
     data,
     stale,
@@ -155,6 +158,9 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
       variables: V,
       context?: Partial<OperationContext>
     ): Promise<OperationResult<T, V>> {
+      // The state is for the last mutation that was executed, so results of
+      // prior executions, which may still be in-flight, must not update it
+      const execution = ++lastExecution;
       fetching.value = true;
 
       return pipe(
@@ -163,13 +169,15 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
           context || {}
         ),
         onPush(result => {
-          data.value = result.data;
-          stale.value = result.stale;
-          fetching.value = false;
-          error.value = result.error;
-          operation.value = result.operation;
-          extensions.value = result.extensions;
-          hasNext.value = result.hasNext;
+          if (execution === lastExecution) {
+            data.value = result.data;
+            stale.value = result.stale;
+            fetching.value = false;
+            error.value = result.error;
+            operation.value = result.operation;
+            extensions.value = result.extensions;
+            hasNext.value = result.hasNext;
+          }
         }),
         filter(result => !result.hasNext),
         take(1),
