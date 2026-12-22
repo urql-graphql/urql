@@ -775,6 +775,45 @@ describe('on text/event-stream', () => {
     });
   });
 
+  it('handles CRLF line endings that are split across chunks', async () => {
+    const encoder = new TextEncoder();
+    const events =
+      ': ping\r\n\r\n' +
+      'event: next\r\ndata: {"data":{"count":1}}\r\n\r\n' +
+      'event: next\r\ndata: {"data":{"count":2}}\r\n\r\n' +
+      'event: complete\r\ndata:\r\n\r\n';
+
+    fetch.mockResolvedValue({
+      status: 200,
+      headers: {
+        get() {
+          return 'text/event-stream';
+        },
+      },
+      body: (async function* () {
+        for (const char of events) yield encoder.encode(char);
+      })(),
+    });
+
+    const chunks: OperationResult[] = await pipe(
+      makeFetchSource(queryOperation, 'https://test.com/graphql', {}),
+      scan((prev: OperationResult[], item) => [...prev, item], []),
+      toPromise
+    );
+
+    expect(chunks.map(chunk => chunk.error)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(chunks.map(chunk => chunk.data)).toEqual([
+      { count: 1 },
+      { count: 2 },
+      { count: 2 },
+    ]);
+    expect(chunks[2].hasNext).toBe(false);
+  });
+
   it('merges deferred results on the root-type', async () => {
     fetch.mockResolvedValue({
       status: 200,
