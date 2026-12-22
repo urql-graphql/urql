@@ -59,9 +59,11 @@ const setup = (onOperation?: (operation: Operation) => void) => {
     results.next({ operation, data, stale: false, hasNext });
 
   const latest = (id: string) =>
-    operations.filter(
-      op => op.kind === 'subscription' && (op.variables as any).id === id
-    )[0];
+    operations
+      .filter(
+        op => op.kind === 'subscription' && (op.variables as any).id === id
+      )
+      .pop()!;
 
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -159,7 +161,7 @@ describe('useSubscription with createRoot', () => {
   // Results that arrive while `useQuery` reads its snapshot are deferred
   it('stays inactive when a deferred result is applied after completion', async () => {
     const { client, push, latest, container, root } = setup(operation => {
-      if (operation.kind === 'query' && latest('a')) {
+      if (operation.kind === 'query' && !queueTeardown) {
         const subscription = latest('a');
         push(subscription, { event: 'A' }, true);
         queueTeardown = () =>
@@ -199,6 +201,114 @@ describe('useSubscription with createRoot', () => {
     queueTeardown!();
 
     await tick();
-    expect(container.textContent).toMatch(/^A+-false$/);
+    expect(container.textContent).toBe('A-false');
+  });
+
+  it('keeps a deferred result when it is cleaned up before it is applied', async () => {
+    let hasPushed = false;
+    const { client, push, latest, container, root } = setup(operation => {
+      if (operation.kind === 'query' && !hasPushed) {
+        hasPushed = true;
+        push(latest('a'), { event: 'A' }, true);
+      }
+    });
+    let setPauseQuery: (pause: boolean) => void;
+    let setPause: (pause: boolean) => void;
+
+    const Events = () => {
+      const [pause, _setPause] = React.useState(false);
+      setPause = _setPause;
+      const [state] = useSubscription(
+        { query: EventSubscription, variables: { id: 'a' }, pause },
+        accumulate
+      );
+      return <>{`${state.data}-${state.fetching}`}</>;
+    };
+
+    const Item = () => {
+      const [pause, _setPause] = React.useState(true);
+      setPauseQuery = _setPause;
+      useQuery({ query: ItemQuery, pause });
+      return null;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+        <Item />
+      </Provider>
+    );
+
+    await tick();
+    flushSync(() => setPauseQuery(false));
+    flushSync(() => setPause(true));
+    expect(hasPushed).toBe(true);
+
+    await tick();
+    expect(container.textContent).toBe('A-false');
+  });
+
+  it('starts one subscription when it is rapidly paused and unpaused', async () => {
+    const { client, operations, container, root } = setup();
+    let setPause: (pause: boolean) => void;
+
+    const Events = () => {
+      const [pause, _setPause] = React.useState(false);
+      setPause = _setPause;
+      const [state] = useSubscription({
+        query: EventSubscription,
+        variables: { id: 'a' },
+        pause,
+      });
+      return <>{String(state.fetching)}</>;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    flushSync(() => setPause(true));
+    flushSync(() => setPause(false));
+
+    await tick();
+    expect(operations.map(op => op.kind)).toEqual([
+      'subscription',
+      'teardown',
+      'subscription',
+    ]);
+    expect(container.textContent).toBe('true');
+  });
+
+  it('does not update when a result is identical', async () => {
+    const { client, push, latest, root } = setup();
+    const states = new Set<unknown>();
+
+    const Events = () => {
+      const [state] = useSubscription({
+        query: EventSubscription,
+        variables: { id: 'a' },
+      });
+      states.add(state);
+      return null;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    const data = { event: 'A' };
+    for (let i = 0; i < 5; i++) {
+      push(latest('a'), data, true);
+      await tick();
+    }
+
+    // The initial state and the first result
+    expect(states.size).toBe(2);
   });
 });
