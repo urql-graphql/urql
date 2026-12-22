@@ -160,8 +160,7 @@ export function useMutation<
       // This is checked on dispatch, since dispatches may be deferred
       const execution = ++lastExecution.current;
       const dispatchState = (state: UseMutationState<Data, Variables>) => {
-        if (isMounted.current && execution === lastExecution.current)
-          setState(state);
+        if (execution === lastExecution.current) setState(state);
       };
 
       deferDispatch(dispatchState, { ...initialState, fetching: true });
@@ -171,15 +170,17 @@ export function useMutation<
           context || {}
         ),
         onPush(result => {
-          deferDispatch(dispatchState, {
-            fetching: false,
-            stale: result.stale,
-            data: result.data,
-            error: result.error,
-            extensions: result.extensions,
-            operation: result.operation,
-            hasNext: result.hasNext,
-          });
+          if (isMounted.current) {
+            deferDispatch(dispatchState, {
+              fetching: false,
+              stale: result.stale,
+              data: result.data,
+              error: result.error,
+              extensions: result.extensions,
+              operation: result.operation,
+              hasNext: result.hasNext,
+            });
+          }
         }),
         filter(result => !result.hasNext),
         take(1),

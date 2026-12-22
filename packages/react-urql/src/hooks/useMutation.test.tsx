@@ -21,7 +21,8 @@ vi.mock('../context', async () => {
 import { print } from 'graphql';
 import { gql } from '@urql/core';
 import React from 'react';
-import { makeSubject } from 'wonka';
+import { fromValue, makeSubject } from 'wonka';
+import { render } from '@testing-library/react';
 import renderer, { act } from 'react-test-renderer';
 
 import { useClient } from '../context';
@@ -162,7 +163,7 @@ describe('on subscription update', () => {
 });
 
 describe('on overlapping executions', () => {
-  const result = (data: number, hasNext = false) => ({ data, hasNext });
+  const result = (data: any, hasNext = false) => ({ data, hasNext });
 
   const executeTwice = () => {
     const first = makeSubject<any>();
@@ -195,7 +196,8 @@ describe('on overlapping executions', () => {
     const { first, second, promises } = executeTwice();
 
     act(() => second.next(result(2)));
-    act(() => first.next(result(1, true)));
+    act(() => first.next(result('partial', true)));
+    expect(state).toMatchObject({ fetching: false, data: 2 });
     act(() => first.next(result(1)));
     expect(state).toMatchObject({ fetching: false, data: 2 });
 
@@ -204,5 +206,34 @@ describe('on overlapping executions', () => {
       { data: 1 },
       { data: 2 },
     ]);
+  });
+
+  // In Strict Mode, a child's effects are remounted before the effects of the
+  // component that owns the mutation
+  it('starts fetching when a child executes during a Strict Mode remount', () => {
+    const second = makeSubject<any>();
+    client.executeMutation
+      .mockReturnValueOnce(fromValue(result(1)))
+      .mockReturnValueOnce(second.source);
+
+    const Child = ({ onMount }: { onMount: (variables: any) => void }) => {
+      React.useEffect(() => {
+        onMount({});
+      }, []);
+      return null;
+    };
+
+    const Parent = () => {
+      const [s, e] = useMutation<any, any>(props.query);
+      state = s;
+      return <Child onMount={e} />;
+    };
+
+    render(<Parent />, { wrapper: React.StrictMode });
+    expect(client.executeMutation).toBeCalledTimes(2);
+    expect(state).toMatchObject({ fetching: true, data: undefined });
+
+    act(() => second.next(result(2)));
+    expect(state).toMatchObject({ fetching: false, data: 2 });
   });
 });
