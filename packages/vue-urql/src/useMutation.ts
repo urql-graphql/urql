@@ -2,6 +2,7 @@
 
 import type { Ref } from 'vue';
 import { shallowRef } from 'vue';
+import type { Sink } from 'wonka';
 import { pipe, onPush, filter, toPromise, take } from 'wonka';
 
 import type {
@@ -75,7 +76,8 @@ export interface UseMutationResponse<T, V extends AnyVariables = AnyVariables> {
    *
    * Once the mutation response comes back from the API, its
    * returned promise will resolve to the mutation’s {@link OperationResult}
-   * and the {@link UseMutationResponse} will be updated with the result.
+   * and the {@link UseMutationResponse} will be updated with the result, unless
+   * the mutation has been executed again in the meantime.
    *
    * @example
    * ```ts
@@ -143,6 +145,13 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
   const { fetching, operation, extensions, stale, error, hasNext } =
     useRequestState<T, V>();
 
+  // These aren't reactive, since effects that execute the mutation would otherwise
+  // depend on its state, and execute it again on each result
+  let executions = 0;
+  let lastExecution = 0;
+  let isPending = false;
+  let lastResult: OperationResult<T, V> | undefined;
+
   return {
     data,
     stale,
@@ -155,21 +164,56 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
       variables: V,
       context?: Partial<OperationContext>
     ): Promise<OperationResult<T, V>> {
-      fetching.value = true;
+      // The state is for the last mutation that was executed, so results of
+      // prior executions, which may still be in-flight, must not update it.
+      // A mutation replaces prior ones once it has started or has a result
+      const execution = ++executions;
 
-      return pipe(
-        client.value.executeMutation<T, V>(
+      // If the mutation fails to start, the state is still for the prior one
+      const attempt = <R>(start: () => R): R => {
+        try {
+          return start();
+        } catch (error) {
+          fetching.value = isPending;
+          throw error;
+        }
+      };
+
+      const source = attempt(() => {
+        fetching.value = true;
+        return client.value.executeMutation<T, V>(
           createRequestWithArgs<T, V>({ query, variables }),
           context || {}
-        ),
+        );
+      });
+
+      return pipe(
+        (sink: Sink<OperationResult<T, V>>) => {
+          attempt(() => source(sink));
+          if (execution > lastExecution) {
+            lastExecution = execution;
+            fetching.value = isPending = true;
+          }
+        },
         onPush(result => {
-          data.value = result.data;
-          stale.value = result.stale;
-          fetching.value = false;
-          error.value = result.error;
-          operation.value = result.operation;
-          extensions.value = result.extensions;
-          hasNext.value = result.hasNext;
+          if (execution < lastExecution) return;
+          lastExecution = execution;
+          isPending = false;
+
+          // Updating a ref may synchronously trigger a watcher that executes another
+          // mutation, whose result must then not be overwritten by this one
+          lastResult = result;
+          const update = <R>(ref: Ref<R>, value: R) => {
+            if (result === lastResult) ref.value = value;
+          };
+
+          update(data, result.data);
+          update(stale, result.stale);
+          update(fetching, isPending);
+          update(error, result.error);
+          update(operation, result.operation);
+          update(extensions, result.extensions);
+          update(hasNext, result.hasNext);
         }),
         filter(result => !result.hasNext),
         take(1),
