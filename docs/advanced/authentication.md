@@ -385,6 +385,7 @@ ensure that the `Client` is reinitialized whenever the authentication state chan
 Here's an example of how we may do this in React if necessary:
 
 ```jsx
+import { useMemo } from 'react';
 import { createClient, Provider } from 'urql';
 
 const App = ({ isLoggedIn }: { isLoggedIn: boolean | null }) => {
@@ -400,11 +401,11 @@ const App = ({ isLoggedIn }: { isLoggedIn: boolean | null }) => {
     return null;
   }
 
-  return {
+  return (
     <Provider value={client}>
       {/* app content  */}
-    <Provider>
-  }
+    </Provider>
+  );
 }
 ```
 

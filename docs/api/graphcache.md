@@ -399,7 +399,7 @@ cache.readQuery({
   variables: {
     id: 1
   }
-); // Data or null
+}); // Data or null
 ```
 
 [Read more about using `readQuery` on the ["Local Resolvers"
@@ -482,7 +482,7 @@ cache.writeFragment(
       name
     }
   `,
-  { id: 1, name: 'New Name' }
+  { id: 1, name: 'New Name' },
   undefined,
   'userFields' // if not passed we take the first fragment, in this case todoFields
 );
@@ -566,7 +566,7 @@ field that a given resolver or updater is called on.
 | `parent`         | `Data`                                       | The field's parent entity's data, as it was written or read up until now, which means it may be incomplete. [Use `cache.resolve`](#resolve) to read from it.                                             |
 | `parentTypeName` | `string`                                     | The field's parent entity's typename                                                                                                                                                                     |
 | `parentKey`      | `string`                                     | The field's parent entity's cache key (if any)                                                                                                                                                           |
-| `parentFieldKey` | `string`                                     | The current key's cache key, which is the parent entity's key combined with the current field's key (This is mostly obsolete)                                                                            |
+| `parentFieldKey` | `string`                                     | The current field's cache key, which is what `cache.keyOfField` returns for the field's name and arguments                                                                                               |
 | `fieldName`      | `string`                                     | The current field's name                                                                                                                                                                                 |
 | `fragments`      | `{ [name: string]: FragmentDefinitionNode }` | A dictionary of fragments from the current GraphQL document                                                                                                                                              |
 | `variables`      | `object`                                     | The current GraphQL operation's variables (may be an empty object)                                                                                                                                       |

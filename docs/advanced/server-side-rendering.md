@@ -29,6 +29,7 @@ const ssr = ssrExchange({
 });
 
 const client = new Client({
+  url: 'http://localhost:3000/graphql',
   exchanges: [
     cacheExchange,
     ssr, // Add `ssr` in front of the `fetchExchange`
@@ -59,7 +60,7 @@ const html = `
   <body>
     <div id="root">${markup}</div>
     <script>
-      window.__URQL_DATA__ = JSON.parse(${data});
+      window.__URQL_DATA__ = ${data};
     </script>
   </body>
 </html>
@@ -147,7 +148,7 @@ const handleRequest = async (req, res) => {
       <body>
         <div id="root">${markup}</div>
         <script>
-          window.__URQL_DATA__ = JSON.parse(${data});
+          window.__URQL_DATA__ = ${data};
         </script>
       </body>
     </html>
@@ -595,7 +596,7 @@ On the server-side we can then use `@vue/server-renderer`'s `renderToString`, wh
 `Promise` that resolves when all suspense-related loading is completed.
 
 ```jsx
-import { createSSRApp } = from 'vue'
+import { createSSRApp } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 
 import urql, {
@@ -612,6 +613,7 @@ const handleRequest = async (req, res) => {
   // NOTE: All we care about here is that the SSR Exchange is included
   const ssr = ssrExchange({ isClient: false });
   app.use(urql, {
+    url: 'http://localhost:3000/graphql',
     exchanges: [cacheExchange, ssr, fetchExchange]
   });
 
@@ -624,7 +626,7 @@ const handleRequest = async (req, res) => {
       <body>
         <div id="root">${markup}</div>
         <script>
-          window.__URQL_DATA__ = JSON.parse(${data});
+          window.__URQL_DATA__ = ${data};
         </script>
       </body>
     </html>
