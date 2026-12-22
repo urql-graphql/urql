@@ -14,6 +14,44 @@ const versionRe = /^\d+\.\d+\.\d+/i;
 const execaOpts = { stdio: 'inherit' };
 
 await execa('changeset', ['version'], execaOpts);
+
+// Changesets v3 bumps peer dependents by `patch`, even when it rewrites their
+// peer range past the old major (changesets/changesets#2090). Refuse to produce
+// such a release; the dependent needs its own `major` changeset.
+const isBreakingBump = (from, to) => {
+  const [fromMajor, fromMinor] = from.split('.').map(Number);
+  const [toMajor, toMinor] = to.split('.').map(Number);
+  return toMajor > fromMajor || (fromMajor === 0 && toMinor > fromMinor);
+};
+
+const peerRangeViolations = [];
+for (const dir of await listPackages()) {
+  const after = getPackageManifest(dir);
+  const { stdout, failed } = await execa(
+    'git',
+    ['show', 'HEAD:./package.json'],
+    { cwd: dir, reject: false }
+  );
+  if (failed) continue; // new package, nothing to compare against
+  const before = JSON.parse(stdout);
+  if (isBreakingBump(before.version, after.version)) continue;
+  for (const [name, range] of Object.entries(after.peerDependencies || {})) {
+    const previous = (before.peerDependencies || {})[name];
+    if (previous !== range) {
+      peerRangeViolations.push(
+        `${after.name}@${after.version}: peer "${name}" ${previous} -> ${range}`
+      );
+    }
+  }
+}
+if (peerRangeViolations.length > 0) {
+  console.error(
+    'Peer ranges changed in a non-major release. Add a `major` changeset for:\n' +
+      peerRangeViolations.map(line => `  - ${line}`).join('\n')
+  );
+  process.exit(1);
+}
+
 await execa('pnpm', ['install', '--lockfile-only'], execaOpts);
 
 const packages = (await listPackages()).reduce((map, dir) => {
