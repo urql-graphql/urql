@@ -237,9 +237,12 @@ export default function UserPage() {
 ```tsx
 import { createAsync } from '@solidjs/router';
 import { createQuery } from '@urql/solid-start';
-import { createClient } from '@urql/core';
+import { cacheExchange, createClient, fetchExchange } from '@urql/core';
 
-const customClient = createClient({ url: 'https://api.example.com/graphql' });
+const customClient = createClient({
+  url: 'https://api.example.com/graphql',
+  exchanges: [cacheExchange, fetchExchange],
+});
 
 export default function CustomPage() {
   const queryTodos = createQuery(TodosQuery, 'todos-list');

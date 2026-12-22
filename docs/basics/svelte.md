@@ -206,14 +206,14 @@ model as well and cause the `query` utility to start a new operation.
       }
     `,
     variables: { from, limit }
-  );
+  });
 
   function nextPage() {
     from = from + 10
   }
 </script>
 
-<button on:click={nextPage}>Next page<button></button></button>
+<button on:click={nextPage}>Next page</button>
 ```
 
 ### Pausing Queries

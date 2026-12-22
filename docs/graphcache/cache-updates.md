@@ -637,7 +637,7 @@ const cache = cacheExchange({
         favorite(_args, cache, info) {
           return true;
         },
-      },
+      };
     },
   },
 });

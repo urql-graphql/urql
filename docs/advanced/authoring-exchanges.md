@@ -143,6 +143,7 @@ const noopExchange = ({ client, forward }) => {
 };
 
 const client = new Client({
+  url: 'http://localhost:3000/graphql',
   exchanges: [cacheExchange, noopExchange, fetchExchange],
 });
 ```
@@ -217,7 +218,7 @@ import { Client, cacheExchange, fetchExchange } from 'urql';
 
 new Client({
   // ...
-  exchanges: [cacheExchange, fetchExchange];
+  exchanges: [cacheExchange, fetchExchange],
 });
 ```
 

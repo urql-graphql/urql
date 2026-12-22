@@ -505,8 +505,8 @@ const resolver = (parent, args, cache, info) => {
   const original = cache.resolve(info.parentKey, info.fieldName, args);
   // But we can replace `info.parentKey` with `parent` as a shortcut
   const original = cache.resolve(parent, info.fieldName, args);
-  // And we can also avoid re-using arguments by using `fieldKey`
-  const original = cache.resolve(parent, info.fieldKey);
+  // And we can also avoid re-using arguments by using `parentFieldKey`
+  const original = cache.resolve(parent, info.parentFieldKey);
 };
 ```
 
@@ -516,7 +516,7 @@ information from `info` about our field. For instance, we can:
 - Read the current field's name using `info.fieldName`
 - Read the current field's key using `info.parentFieldKey`
 - Read the current parent entity's key using `info.parentKey`
-- Read the current parent entity's typename using `info.parentTypename`
+- Read the current parent entity's typename using `info.parentTypeName`
 - Access the current operation's raw variables using `info.variables`
 - Access the current operation's raw fragments using `info.fragments`
 
@@ -542,7 +542,7 @@ cacheExchange({
   resolvers: {
     Todo: {
       author(parent, args, cache, info) {
-        const author = cache.resolve(parent, info.fieldKey);
+        const author = cache.resolve(parent, info.parentFieldKey);
         if (author === null) {
           info.partial = true;
         }

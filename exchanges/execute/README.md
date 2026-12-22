@@ -65,7 +65,7 @@ let todos = [];
 // Create root value with resolvers
 const rootValue = {
   todos: () => todos,
-  addTodo: (_, args) => {
+  addTodo: args => {
     const todo = { id: todos.length.toString(), ...args };
     todos = [...todos, todo];
     return todo;

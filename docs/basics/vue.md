@@ -300,7 +300,6 @@ export default {
     });
   }
 };
-</script>
 ```
 
 Now whenever the mandatory `$from` or `$limit` variables aren't supplied the query won't be executed.
