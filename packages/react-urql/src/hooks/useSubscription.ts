@@ -275,9 +275,8 @@ export function useSubscription<
 
   let currentResult = state[1];
   if (
-    execution !== state[0] &&
     // While it's paused, inputs that change on every render mustn't cause a loop
-    (execution.source || state[0].source) &&
+    execution.source !== state[0].source &&
     (hasDepsChanged(state[2], deps) || execution.id > state[0].id)
   ) {
     setState([

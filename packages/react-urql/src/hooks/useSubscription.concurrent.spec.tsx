@@ -4,7 +4,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest';
-import { filter, makeSubject, merge, pipe, tap } from 'wonka';
+import { filter, makeSubject, merge, never, pipe, tap } from 'wonka';
 import {
   Client,
   Exchange,
@@ -72,7 +72,14 @@ const setup = (onOperation?: (operation: Operation) => void) => {
   return { client, operations, push, latest, container, root };
 };
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 20));
+/** Lets React finish its scheduled work, which may take several tasks. This doesn't
+ * wait for a fixed time, since timers may all be late on a slow machine */
+const tick = async () => {
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+};
 
 const accumulate = (prev: string | undefined, data: { event: string }) =>
   (prev || '') + data.event;
@@ -473,6 +480,8 @@ describe('useSubscription with createRoot', () => {
       flushSync(() => setId('b'));
       push(latest('b'), { event: 'B' }, false);
       flushSync(() => setPause(true));
+      // It's inactive while paused
+      commits.length = 0;
       flushSync(() => setPause(false));
       if (completes) push(latest('b'), { event: 'C' }, false);
 
@@ -563,5 +572,29 @@ describe('useSubscription with createRoot', () => {
       'teardown',
       'subscription',
     ]);
+  });
+
+  it('may render again when a mocked client always returns the same source', async () => {
+    const { container, root } = setup();
+    const client = { executeSubscription: () => never } as any;
+
+    const Events = ({ count }: { count: number }) => {
+      const [state] = useSubscription({
+        query: EventSubscription,
+        variables: { id: 'a' },
+        context: {},
+      });
+      return <>{`${count}-${state.fetching}`}</>;
+    };
+
+    for (const count of [1, 2]) {
+      root.render(
+        <Provider value={client}>
+          <Events count={count} />
+        </Provider>
+      );
+      await tick();
+      expect(container.textContent).toBe(`${count}-true`);
+    }
   });
 });
