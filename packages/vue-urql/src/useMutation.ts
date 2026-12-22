@@ -145,7 +145,9 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
   const { fetching, operation, extensions, stale, error, hasNext } =
     useRequestState<T, V>();
 
-  let lastExecution: object | undefined;
+  // These aren't reactive, since effects that execute the mutation would otherwise
+  // depend on its state, and execute it again on each result
+  let lastExecution: { isPending: boolean } | undefined;
   let lastResult: OperationResult<T, V> | undefined;
 
   return {
@@ -163,8 +165,8 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
       // The state is for the last mutation that was executed, so results of
       // prior executions, which may still be in-flight, must not update it
       const prior = lastExecution;
-      const wasFetching = fetching.value;
-      const execution = (lastExecution = {});
+      const execution = { isPending: true };
+      lastExecution = execution;
 
       // If the mutation fails to start, the prior execution updates the state again
       const attempt = <R>(start: () => R): R => {
@@ -173,7 +175,7 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
         } catch (error) {
           if (execution === lastExecution) {
             lastExecution = prior;
-            fetching.value = wasFetching;
+            fetching.value = !!prior && prior.isPending;
           }
           throw error;
         }
@@ -191,6 +193,7 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
       return pipe(
         (sink: Sink<OperationResult<T, V>>) => attempt(() => source(sink)),
         onPush(result => {
+          execution.isPending = false;
           if (execution !== lastExecution) return;
 
           // Updating a ref may synchronously trigger a watcher that executes another

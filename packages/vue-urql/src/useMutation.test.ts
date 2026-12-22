@@ -1,5 +1,5 @@
 import { OperationResult, OperationResultSource } from '@urql/core';
-import { reactive, readonly, watch } from 'vue';
+import { nextTick, reactive, readonly, ref, watch, watchEffect } from 'vue';
 import { vi, expect, it, beforeEach, describe } from 'vitest';
 
 vi.mock('./useClient.ts', async () => {
@@ -261,5 +261,32 @@ describe('useMutation', () => {
     const mutation = useMutation('mutation { test }');
     expect(() => mutation.executeMutation({ id: BigInt(1) })).toThrow();
     expect(mutation.fetching.value).toBe(false);
+  });
+
+  it('does not make an effect that executes it depend on its state', async () => {
+    const sources = [makeSubject<any>(), makeSubject<any>()];
+    const executeMutation = vi
+      .spyOn(client, 'executeMutation')
+      .mockReturnValueOnce(sources[0].source as OperationResultSource<any>)
+      .mockReturnValueOnce(sources[1].source as OperationResultSource<any>)
+      .mockReturnValue(makeSubject<any>().source as OperationResultSource<any>);
+    const mutation = useMutation('mutation { test }');
+    const id = ref(1);
+    const stop = watchEffect(() => {
+      mutation.executeMutation({ id: id.value });
+    });
+
+    sources[0].next({ data: 1, hasNext: false });
+    await nextTick();
+    expect(executeMutation).toHaveBeenCalledTimes(1);
+
+    id.value++;
+    await nextTick();
+    expect(executeMutation).toHaveBeenCalledTimes(2);
+
+    sources[1].next({ data: 2, hasNext: false });
+    await nextTick();
+    expect(executeMutation).toHaveBeenCalledTimes(2);
+    stop();
   });
 });
