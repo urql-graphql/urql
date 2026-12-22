@@ -230,10 +230,17 @@ describe('useQuery suspense errors', () => {
       });
     };
 
+    const cancel = (id: string) => {
+      const operation = inFlight.get(id)!;
+      client.reexecuteOperation(
+        makeOperation('teardown', operation, operation.context)
+      );
+    };
+
     const settle = (id: string, data?: any) =>
       act(async () => respond(id, data));
 
-    return { client, requests, respond, settle };
+    return { client, requests, respond, settle, cancel };
   }
 
   const Item = ({ id, throws }: { id: string; throws?: boolean }) => {
@@ -557,6 +564,27 @@ describe('useQuery suspense errors', () => {
 
     now += 1000;
     rerender(<App ids={['c']} />);
+    expect(cache.get(itemKey('a'))).toBe(undefined);
+  });
+
+  it('does not wait for queries that were cancelled while incomplete', async () => {
+    const { client, respond, settle, cancel } = makeErrorClient();
+    const cache = getCacheForClient(client);
+
+    const App = ({ ids }: { ids: string[] }) => (
+      <Provider value={client}>
+        <Separate ids={ids} />
+      </Provider>
+    );
+
+    const { rerender } = render(<App ids={['a', 'b']} />);
+    await act(async () => {
+      respond('b', { item: 'item' }, true);
+      rerender(<App ids={['a']} />);
+      cancel('b');
+    });
+
+    await settle('a');
     expect(cache.get(itemKey('a'))).toBe(undefined);
   });
 

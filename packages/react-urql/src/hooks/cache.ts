@@ -98,7 +98,11 @@ export const getCacheForClient = (client: Client): Cache => {
       pipe(
         client.operations$,
         subscribe(operation => {
-          if (operation.kind === 'teardown' && reclaim.has(operation.key)) {
+          if (operation.kind !== 'teardown') return;
+          // The query may be cancelled before its result was complete
+          const attempt = attempts.get(operation.key);
+          if (attempt) attempt.isPending = false;
+          if (reclaim.has(operation.key)) {
             evict(operation.key);
             attempts.delete(operation.key);
           }
