@@ -1,5 +1,5 @@
 import { OperationResult, OperationResultSource } from '@urql/core';
-import { readonly } from 'vue';
+import { readonly, watch } from 'vue';
 import { vi, expect, it, beforeEach, describe } from 'vitest';
 
 vi.mock('./useClient.ts', async () => {
@@ -11,7 +11,7 @@ vi.mock('./useClient.ts', async () => {
   };
 });
 
-import { makeSubject } from 'wonka';
+import { fromValue, makeSubject } from 'wonka';
 import { createClient, gql } from '@urql/core';
 import { useMutation } from './useMutation';
 
@@ -108,6 +108,85 @@ describe('useMutation', () => {
         { data: 1 },
         { data: 2 },
       ]);
+    });
+
+    it('updates with the prior execution when the last one fails to start', () => {
+      const first = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation').mockReturnValueOnce(
+        first.source as OperationResultSource<any>
+      );
+      const mutation = useMutation('mutation { test }');
+      const state = readonly(mutation);
+      mutation.executeMutation({ id: 1 });
+      // BigInts can't be serialized
+      expect(() => mutation.executeMutation({ id: BigInt(2) })).toThrow();
+      expect(state).toMatchObject({ fetching: true, data: undefined });
+
+      first.next(result(1));
+      expect(state).toMatchObject({ fetching: false, data: 1 });
+    });
+
+    it.each(['data', 'stale', 'fetching', 'error', 'operation', 'extensions'])(
+      'keeps the state of a mutation that a synchronous watcher on `%s` executes',
+      key => {
+        const makeResult = (id: number, hasNext: boolean) => ({
+          data: id,
+          stale: hasNext,
+          error: `error ${id}`,
+          operation: `operation ${id}`,
+          extensions: { id },
+          hasNext,
+        });
+
+        const first = makeSubject<any>();
+        vi.spyOn(client, 'executeMutation')
+          .mockReturnValueOnce(first.source as OperationResultSource<any>)
+          .mockReturnValueOnce(
+            fromValue(makeResult(2, false)) as OperationResultSource<any>
+          );
+        const mutation = useMutation('mutation { test }');
+        mutation.executeMutation({ id: 1 });
+
+        const stop = watch(
+          mutation[key as 'data'],
+          () => {
+            stop();
+            mutation.executeMutation({ id: 2 });
+          },
+          { flush: 'sync' }
+        );
+
+        first.next(makeResult(1, true));
+        expect(client.executeMutation).toHaveBeenCalledTimes(2);
+        expect(readonly(mutation)).toMatchObject({
+          ...makeResult(2, false),
+          fetching: false,
+        });
+      }
+    );
+
+    it('keeps fetching when a synchronous watcher executes a mutation', () => {
+      const first = makeSubject<any>();
+      const second = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation')
+        .mockReturnValueOnce(first.source as OperationResultSource<any>)
+        .mockReturnValueOnce(second.source as OperationResultSource<any>);
+      const mutation = useMutation('mutation { test }');
+      mutation.executeMutation({ id: 1 });
+
+      const stop = watch(
+        mutation.data,
+        () => {
+          stop();
+          mutation.executeMutation({ id: 2 });
+        },
+        { flush: 'sync' }
+      );
+
+      first.next(result(1));
+      expect(mutation.fetching.value).toBe(true);
+      second.next(result(2));
+      expect(readonly(mutation)).toMatchObject({ fetching: false, data: 2 });
     });
   });
 });

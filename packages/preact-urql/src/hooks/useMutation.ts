@@ -156,15 +156,18 @@ export function useMutation<
 
   const executeMutation = useCallback(
     (variables: Variables, context?: Partial<OperationContext>) => {
+      // This may throw, in which case prior executions keep updating the state
+      const source = client.executeMutation<Data, Variables>(
+        createRequest<Data, Variables>(query, variables),
+        context || {}
+      );
+
       // The state is for the last mutation that was executed, so results of
       // prior executions, which may still be in-flight, must not update it
       const execution = ++lastExecution.current;
       setState({ ...initialState, fetching: true });
       return pipe(
-        client.executeMutation<Data, Variables>(
-          createRequest<Data, Variables>(query, variables),
-          context || {}
-        ),
+        source,
         onPush(result => {
           if (isMounted.current && execution === lastExecution.current) {
             setState({

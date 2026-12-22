@@ -158,26 +158,33 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
       variables: V,
       context?: Partial<OperationContext>
     ): Promise<OperationResult<T, V>> {
+      // This may throw, in which case prior executions keep updating the state
+      const source = client.value.executeMutation<T, V>(
+        createRequestWithArgs<T, V>({ query, variables }),
+        context || {}
+      );
+
       // The state is for the last mutation that was executed, so results of
-      // prior executions, which may still be in-flight, must not update it
+      // prior executions, which may still be in-flight, must not update it.
+      // This is checked for each ref, since updating one may synchronously
+      // trigger a watcher that executes another mutation
       const execution = ++lastExecution;
+      const update = <R>(ref: Ref<R>, value: R) => {
+        if (execution === lastExecution) ref.value = value;
+      };
+
       fetching.value = true;
 
       return pipe(
-        client.value.executeMutation<T, V>(
-          createRequestWithArgs<T, V>({ query, variables }),
-          context || {}
-        ),
+        source,
         onPush(result => {
-          if (execution === lastExecution) {
-            data.value = result.data;
-            stale.value = result.stale;
-            fetching.value = false;
-            error.value = result.error;
-            operation.value = result.operation;
-            extensions.value = result.extensions;
-            hasNext.value = result.hasNext;
-          }
+          update(data, result.data);
+          update(stale, result.stale);
+          update(fetching, false);
+          update(error, result.error);
+          update(operation, result.operation);
+          update(extensions, result.extensions);
+          update(hasNext, result.hasNext);
         }),
         filter(result => !result.hasNext),
         take(1),

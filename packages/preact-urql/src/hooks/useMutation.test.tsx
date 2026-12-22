@@ -171,5 +171,27 @@ describe('useMutation', () => {
         { data: 2 },
       ]);
     });
+
+    it('updates with the prior execution when the last one fails to start', () => {
+      const first = makeSubject<any>();
+      client.executeMutation.mockReturnValueOnce(first.source);
+      render(
+        h(Provider, {
+          value: client as any,
+          children: [h(MutationUser, { ...props })],
+        })
+      );
+      act(() => {
+        execute({ id: 1 });
+      });
+      act(() => {
+        // BigInts can't be serialized
+        expect(() => execute({ id: BigInt(2) })).toThrow();
+      });
+      expect(state).toMatchObject({ fetching: true, data: undefined });
+
+      act(() => first.next(result(1)));
+      expect(state).toMatchObject({ fetching: false, data: 1 });
+    });
   });
 });

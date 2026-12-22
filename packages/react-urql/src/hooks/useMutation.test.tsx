@@ -208,6 +208,23 @@ describe('on overlapping executions', () => {
     ]);
   });
 
+  it('updates with the prior execution when the last one fails to start', () => {
+    const first = makeSubject<any>();
+    client.executeMutation.mockReturnValueOnce(first.source);
+    renderer.create(<MutationUser {...props} />);
+    act(() => {
+      execute({ id: 1 });
+    });
+    act(() => {
+      // BigInts can't be serialized
+      expect(() => execute({ id: BigInt(2) })).toThrow();
+    });
+    expect(state).toMatchObject({ fetching: true, data: undefined });
+
+    act(() => first.next(result(1)));
+    expect(state).toMatchObject({ fetching: false, data: 1 });
+  });
+
   // In Strict Mode, a child's effects are remounted before the effects of the
   // component that owns the mutation
   it('starts fetching when a child executes during a Strict Mode remount', () => {
