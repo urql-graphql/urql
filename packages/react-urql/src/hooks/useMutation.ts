@@ -72,7 +72,8 @@ export interface UseMutationState<
  *
  * Once the mutation response comes back from the API, its
  * returned promise will resolve to the mutation’s {@link OperationResult}
- * and the {@link UseMutationState} will be updated with the result.
+ * and the {@link UseMutationState} will be updated with the result, unless
+ * the mutation has been executed again in the meantime.
  *
  * @example
  * ```ts
