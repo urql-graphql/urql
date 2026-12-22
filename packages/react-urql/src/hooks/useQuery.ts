@@ -259,10 +259,11 @@ export function useQuery<
     ): Partial<UseQueryState<Data, Variables>> => {
       if (!source) return { fetching: false };
 
-      let result = cache.get(request.key);
+      let result = cache.read(request.key);
       if (!result) {
         let resolve: (value: unknown) => void;
         let promise: Promise<unknown> | void;
+        let hasEnded = false;
 
         const subscription = pipe(
           source,
@@ -273,6 +274,7 @@ export function useQuery<
               ('hasNext' in result && result.hasNext)
           ),
           onEnd(() => {
+            hasEnded = true;
             // A torn-down source never resolves its promise, so evict and
             // resolve it to let React retry the render
             if (promise && !result) {
@@ -293,7 +295,10 @@ export function useQuery<
             resolve = _resolve;
           });
 
-          cache.set(request.key, promise);
+          // If the source was torn down while subscribing to it, the promise won't
+          // settle, and other queries mustn't wait for it
+          if (hasEnded) cache.set(request.key, promise);
+          else cache.suspend(request.key, promise);
           throw promise;
         } else {
           subscription.unsubscribe();
@@ -313,11 +318,7 @@ export function useQuery<
 
       if (suspense && result != null && !('then' in result) && result.error) {
         const errorResult = result;
-        queueMicrotask(() => {
-          if (cache.get(request.key) === errorResult) {
-            cache.clear(request.key);
-          }
-        });
+        queueMicrotask(() => cache.releaseError(request.key, errorResult));
       }
 
       return (result as OperationResult<Data, Variables>) || { fetching: true };
@@ -396,6 +397,8 @@ export function useQuery<
     };
 
     if (source) {
+      cache.commit(request.key);
+
       const subscription = pipe(
         source,
         onEnd(() => {
