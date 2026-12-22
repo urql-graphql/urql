@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
+import { createRoot } from 'react-dom/client';
 import {
   render,
   screen,
@@ -214,23 +215,25 @@ describe('useQuery suspense errors', () => {
       exchanges: [responder],
     });
 
-    const settle = (id: string, data?: any) =>
-      act(async () => {
-        const operation = inFlight.get(id);
-        if (!operation) return;
-        inFlight.delete(id);
-        results.next({
-          operation,
-          data,
-          error: data
-            ? undefined
-            : new CombinedError({ networkError: new Error('offline') }),
-          stale: false,
-          hasNext: false,
-        });
+    const respond = (id: string, data?: any) => {
+      const operation = inFlight.get(id);
+      if (!operation) return;
+      inFlight.delete(id);
+      results.next({
+        operation,
+        data,
+        error: data
+          ? undefined
+          : new CombinedError({ networkError: new Error('offline') }),
+        stale: false,
+        hasNext: false,
       });
+    };
 
-    return { client, requests, settle };
+    const settle = (id: string, data?: any) =>
+      act(async () => respond(id, data));
+
+    return { client, requests, respond, settle };
   }
 
   const Item = ({ id, throws }: { id: string; throws?: boolean }) => {
@@ -315,10 +318,79 @@ describe('useQuery suspense errors', () => {
     await failOneByOne();
   });
 
-  it('settles when React retries late, on a slow device', async () => {
+  it('settles when React retries later than errors are held at first', async () => {
+    const { client, requests, settle } = makeErrorClient();
+    const ids = ['a', 'b', 'c'];
     let now = 0;
-    vi.spyOn(Date, 'now').mockImplementation(() => (now += 5000));
-    await failOneByOne();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    render(
+      <Provider value={client}>
+        <React.Suspense fallback={<p>loading</p>}>
+          {ids.map(id => (
+            <Item key={id} id={id} />
+          ))}
+        </React.Suspense>
+      </Provider>
+    );
+
+    for (let i = 0; i < 30 && screen.queryByText('loading'); i++) {
+      now += 1500;
+      await settle(ids[i % 3]);
+    }
+
+    expect(screen.queryByText('loading')).toBe(null);
+    for (const id of ids) {
+      expect(screen.getByText(`${id}: error`)).toBeTruthy();
+      expect(requests[id]).toBeLessThanOrEqual(6);
+    }
+  });
+
+  // React yields while rendering slow siblings, so errors may be evicted before
+  // another component of the same render reads them
+  it('settles when several slow components share failing queries', async () => {
+    const isActEnvironment = (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = false;
+
+    const { client, requests, respond } = makeErrorClient();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+    const Slow = () => {
+      for (const end = performance.now() + 20; performance.now() < end; );
+      return null;
+    };
+
+    try {
+      root.render(
+        <Provider value={client}>
+          <React.Suspense fallback={<p>loading</p>}>
+            <Item id="a" />
+            <Item id="b" />
+            <Slow />
+            <Item id="a" />
+            <Slow />
+            <Item id="a" />
+          </React.Suspense>
+        </Provider>
+      );
+
+      await wait(50);
+      expect(container.textContent).toBe('loading');
+      for (let i = 0; i < 20 && container.textContent === 'loading'; i++) {
+        respond('a');
+        await wait(10);
+        respond('b');
+        await wait(100);
+      }
+
+      expect(container.textContent).toBe('a: errorb: errora: errora: error');
+      expect(requests.a).toBeLessThanOrEqual(8);
+    } finally {
+      root.unmount();
+      (globalThis as any).IS_REACT_ACT_ENVIRONMENT = isActEnvironment;
+    }
   });
 
   it('refetches on each reset while unrelated queries settle', async () => {
@@ -347,32 +419,35 @@ describe('useQuery suspense errors', () => {
     }
   });
 
-  it('reuses a held error once when the query it waits for was removed', async () => {
+  it('refetches on a reset once an error is not held anymore', async () => {
     const { client, requests, settle } = makeErrorClient();
     let now = 0;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
 
-    const App = ({ ids }: { ids: string[] }) => (
+    // `b` remains suspended
+    render(
       <Provider value={client}>
-        <Separate ids={ids} />
+        <Separate ids={['a', 'b']} />
       </Provider>
     );
 
-    const { rerender } = render(<App ids={['a', 'b', 'c']} />);
-    await settle('a');
-    rerender(<App ids={['a', 'c']} />);
-    await settle('b', { item: 'item' });
+    const reset = () =>
+      act(async () => fireEvent.click(screen.getByText('retry')));
 
-    // `b` is never read again, so this may be a late retry of its boundary
-    now += 10000;
-    const before = requests.a;
-    await act(async () => fireEvent.click(screen.getByText('retry')));
-    expect(requests.a).toBe(before);
+    for (const hold of [1000, 2000, 4000]) {
+      await settle('a');
+      const before = requests.a;
+      now += hold - 1;
+      await reset();
+      expect(requests.a).toBe(before);
+      now += 1;
+      await reset();
+      expect(requests.a).toBeGreaterThan(before);
+    }
 
-    // `c` is still suspended
-    now += 10000;
-    await act(async () => fireEvent.click(screen.getByText('retry')));
-    expect(requests.a).toBeGreaterThan(before);
+    // It's not held for longer after it has succeeded
+    await settle('a', { item: 'item' });
+    expect(screen.getByText('a: item')).toBeTruthy();
   });
 
   it('evicts held errors that are never read again', async () => {
@@ -387,30 +462,12 @@ describe('useQuery suspense errors', () => {
       </Provider>
     );
 
-    // `a` is held for `b`, which is removed and never settles
     const { rerender } = render(<App ids={['a', 'b']} />);
     await settle('a');
     expect(cache.get(itemKey('a'))).toMatchObject({ error: {} });
 
-    now += 100000;
+    now += 1000;
     rerender(<App ids={['c']} />);
-    await settle('c');
-    expect(cache.get(itemKey('a'))).toBe(undefined);
-  });
-
-  it('evicts held errors when the query they wait for is committed', async () => {
-    const { client, settle } = makeErrorClient();
-    const cache = getCacheForClient(client);
-
-    render(
-      <Provider value={client}>
-        <Separate ids={['a', 'b']} />
-      </Provider>
-    );
-
-    await settle('a');
-    expect(cache.get(itemKey('a'))).toMatchObject({ error: {} });
-    await settle('b', { item: 'item' });
     expect(cache.get(itemKey('a'))).toBe(undefined);
   });
 
