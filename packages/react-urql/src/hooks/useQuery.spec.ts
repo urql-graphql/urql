@@ -84,6 +84,7 @@ describe('useQuery', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
   });
 
   it('should set fetching to true and run effect on first mount', () => {
@@ -149,13 +150,18 @@ describe('useQuery', () => {
     );
   });
 
-  it('should return data from executeQuery', async () => {
+  it('should return data from executeQuery', () => {
+    vi.useFakeTimers();
     const { result } = renderHook(
       ({ query, variables }) => useQuery({ query, variables }),
       { initialProps: { query: mockQuery, variables: mockVariables } }
     );
 
-    await new Promise(res => setTimeout(res, 30));
+    // Fire exactly the first interval tick and flush the resulting render
+    act(() => {
+      vi.advanceTimersByTime(1000 / 60);
+    });
+
     const [state] = result.current;
     expect(state).toEqual({
       fetching: false,

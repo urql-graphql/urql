@@ -45,7 +45,7 @@
 import type { Source } from 'wonka';
 import { fromAsyncIterable, onEnd, filter, pipe } from 'wonka';
 import type { Operation, OperationResult, ExecutionResult } from '../types';
-import { makeResult, makeErrorResult, mergeResultPatch } from '../utils';
+import { makeResult, makeErrorResult, mergeResultPatch, noop } from '../utils';
 
 const boundaryHeaderRe = /boundary="?([^=";]+)"?/i;
 const eventStreamRe = /data: ?([^\n]+)/;
@@ -63,7 +63,8 @@ async function* streamBody(
     try {
       while (!(result = await reader.read()).done) yield result.value;
     } finally {
-      reader.cancel();
+      // Cancelling an aborted body rejects, and cancelling may never settle
+      Promise.resolve(reader.cancel()).catch(noop);
     }
   }
 }
@@ -172,7 +173,8 @@ async function* parseMaybeJSON(
 async function* fetchOperation(
   operation: Operation,
   url: string,
-  fetchOptions: RequestInit
+  fetchOptions: RequestInit,
+  abortSignal: AbortSignal | undefined
 ) {
   let networkMode = true;
   let result: OperationResult | null = null;
@@ -217,6 +219,8 @@ async function* fetchOperation(
     }
   } catch (error: any) {
     if (!networkMode) {
+      // The source was torn down, so nothing is listening for this error
+      if (abortSignal && abortSignal.aborted) return;
       throw error;
     }
 
@@ -264,12 +268,18 @@ export function makeFetchSource(
   url: string,
   fetchOptions: RequestInit
 ): Source<OperationResult> {
-  let abortController: AbortController | void;
-  if (typeof AbortController !== 'undefined') {
-    fetchOptions.signal = (abortController = new AbortController()).signal;
-  }
+  const abortController =
+    typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+  if (abortController) fetchOptions.signal = abortController.signal;
   return pipe(
-    fromAsyncIterable(fetchOperation(operation, url, fetchOptions)),
+    fromAsyncIterable(
+      fetchOperation(
+        operation,
+        url,
+        fetchOptions,
+        abortController ? abortController.signal : undefined
+      )
+    ),
     filter((result): result is OperationResult => !!result),
     onEnd(() => {
       if (abortController) abortController.abort();
