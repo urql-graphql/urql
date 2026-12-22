@@ -22,8 +22,24 @@ import {
   hasDepsChanged,
 } from './state';
 
-// Sources that an effect has subscribed to before
-const subscribedSources = new WeakSet<Source<any>>();
+// React 18 drops render-phase updates when it rebases updates that were skipped,
+// which may restore the state of an earlier source with the same inputs. Hence,
+// sources are numbered in the order they've been created in
+const sourceIds = new WeakMap<Source<any>, number>();
+let nextSourceId = 0;
+
+const trackSource = <T extends Source<any>>(source: T): T => {
+  sourceIds.set(source, nextSourceId++);
+  return source;
+};
+
+const isNewerSource = (
+  source: Source<any> | null,
+  prevSource: Source<any> | null
+) =>
+  !!source &&
+  !!prevSource &&
+  sourceIds.get(source)! > sourceIds.get(prevSource)!;
 
 /** Input arguments for the {@link useSubscription} hook.
  *
@@ -244,7 +260,9 @@ export function useSubscription<
 
   const source = React.useMemo(
     () =>
-      !args.pause ? client.executeSubscription(request, args.context) : null,
+      !args.pause
+        ? trackSource(client.executeSubscription(request, args.context))
+        : null,
     [client, request, args.pause, args.context]
   );
 
@@ -255,7 +273,10 @@ export function useSubscription<
   );
 
   let currentResult = state[1];
-  if (source !== state[0] && hasDepsChanged(state[2], deps)) {
+  if (
+    source !== state[0] &&
+    (hasDepsChanged(state[2], deps) || isNewerSource(source, state[0]))
+  ) {
     setState([
       source,
       (currentResult = computeNextState(state[1], { fetching: !!source })),
@@ -263,15 +284,16 @@ export function useSubscription<
     ]);
   }
 
+  const subscribedSource = React.useRef<typeof source>(null);
+
   React.useEffect(() => {
     const source = state[0];
 
     let isCurrent = true;
     let isActive = !!source;
-    // A source that has completed may be subscribed to again, when the effect is
-    // remounted, or when React 18 dropped the render-phase update above
-    const isResubscribing = !!source && subscribedSources.has(source);
-    if (source) subscribedSources.add(source);
+    // When the effect is remounted, its source may have completed before
+    const isRemounted = !!source && source === subscribedSource.current;
+    subscribedSource.current = source;
 
     // Updates `fetching` and applies a result, if there is one. Dispatches may
     // be deferred, so whether the source is still active is checked when the
@@ -287,8 +309,11 @@ export function useSubscription<
       setState(prevState => {
         // React 18 drops the render-phase update above when it rebases updates
         // that were skipped, so it may have to be applied here again
+        const isOutdated = prevState[0]
+          ? isNewerSource(source, prevState[0])
+          : hasDepsChanged(prevState[2], deps);
         const state: typeof prevState =
-          fetching !== undefined && hasDepsChanged(prevState[2], deps)
+          fetching !== undefined && isOutdated
             ? [source, computeNextState(prevState[1], { fetching }), deps]
             : prevState;
 
@@ -334,7 +359,7 @@ export function useSubscription<
         })
       );
 
-    if (isResubscribing) deferDispatch(dispatchUpdate, null);
+    if (isRemounted) deferDispatch(dispatchUpdate, null);
 
     return () => {
       isCurrent = false;
@@ -345,10 +370,12 @@ export function useSubscription<
   // This is the imperative execute function passed to the user
   const executeSubscription = React.useCallback(
     (opts?: Partial<OperationContext>) => {
-      const source = client.executeSubscription(request, {
-        ...args.context,
-        ...opts,
-      });
+      const source = trackSource(
+        client.executeSubscription(request, {
+          ...args.context,
+          ...opts,
+        })
+      );
 
       deferDispatch(setState, state => [
         source,

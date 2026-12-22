@@ -435,4 +435,55 @@ describe('useSubscription with createRoot', () => {
     await tick();
     expect(container.textContent).toBe('true');
   });
+
+  // Pausing and unpausing starts a new source with the same inputs, so the two
+  // can't be told apart by their inputs when React 18 rebases
+  it.each([true, false])(
+    'keeps the latest source when React rebases to a prior one (completes: %s)',
+    async completes => {
+      const { client, operations, push, latest, container, root } = setup();
+      const commits: string[] = [];
+      let setId: (id: string) => void;
+      let setPause: (pause: boolean) => void;
+
+      const Events = () => {
+        const [id, _setId] = React.useState('a');
+        const [pause, _setPause] = React.useState(false);
+        setId = _setId;
+        setPause = _setPause;
+        const [state] = useSubscription(
+          { query: EventSubscription, variables: { id }, pause },
+          accumulate
+        );
+        const text = `${state.data}-${state.fetching}`;
+        React.useEffect(() => {
+          commits.push(text);
+        });
+        return <>{text}</>;
+      };
+
+      root.render(
+        <Provider value={client}>
+          <Events />
+        </Provider>
+      );
+
+      await tick();
+      push(latest('a'), { event: 'A' }, true);
+      flushSync(() => setId('b'));
+      push(latest('b'), { event: 'B' }, false);
+      flushSync(() => setPause(true));
+      flushSync(() => setPause(false));
+      if (completes) push(latest('b'), { event: 'C' }, false);
+
+      await tick();
+      expect(
+        operations
+          .filter(op => op.kind === 'subscription')
+          .map(op => (op.variables as any).id)
+      ).toEqual(['a', 'b', 'b']);
+      expect(container.textContent).toBe(completes ? 'ABC-false' : 'AB-true');
+      expect(commits).not.toContain('AB-false');
+    }
+  );
 });
