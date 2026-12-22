@@ -27,6 +27,7 @@ import renderer, { act } from 'react-test-renderer';
 
 import { useClient } from '../context';
 import { useMutation } from './useMutation';
+import { deferDispatch } from './state';
 
 // @ts-ignore
 const client = useClient() as { executeMutation: Mock };
@@ -355,5 +356,25 @@ describe('on overlapping executions', () => {
     });
     await expect(promise).rejects.toThrow('test');
     expect(state).toMatchObject({ fetching: false, data: undefined });
+  });
+
+  it('does not replace a result with a deferred fetching state', async () => {
+    const subject = makeSubject<any>();
+    client.executeMutation.mockReturnValueOnce((sink: any) => {
+      subject.source(sink);
+      // This runs before updates that are deferred after the mutation starts
+      Promise.resolve().then(() => subject.next(result(1)));
+    });
+    renderer.create(<MutationUser {...props} />);
+
+    await act(async () => {
+      let promise: any;
+      // Updates are deferred while another one is dispatched
+      deferDispatch(() => {
+        promise = execute({ id: 1 });
+      }, {});
+      await promise;
+    });
+    expect(state).toMatchObject({ fetching: false, data: 1 });
   });
 });

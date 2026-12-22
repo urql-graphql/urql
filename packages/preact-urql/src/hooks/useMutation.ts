@@ -177,7 +177,7 @@ export function useMutation<
       return pipe(
         (sink: Sink<OperationResult<Data, Variables>>) => {
           source(sink);
-          // If this threw, the promise rejects, and the state doesn't change
+          // If this throws, the mutation failed to start and doesn't replace prior ones
           if (execution > lastExecution.current)
             updateState({ ...initialState, fetching: true });
         },

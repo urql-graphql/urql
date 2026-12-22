@@ -151,6 +151,7 @@ export function useMutation<
   const isMounted = React.useRef(true);
   const executions = React.useRef(0);
   const lastExecution = React.useRef(0);
+  const lastState = React.useRef<UseMutationState<Data, Variables>>();
   const client = useClient();
 
   const [state, setState] =
@@ -170,9 +171,10 @@ export function useMutation<
       const updateState = (newState: UseMutationState<Data, Variables>) => {
         if (isMounted.current && execution >= lastExecution.current) {
           lastExecution.current = execution;
-          // This is checked again on dispatch, since dispatches may be deferred
+          lastState.current = newState;
+          // Dispatches may be deferred, and must then not replace newer states
           deferDispatch((state: UseMutationState<Data, Variables>) => {
-            if (execution === lastExecution.current) setState(state);
+            if (state === lastState.current) setState(state);
           }, newState);
         }
       };
@@ -184,7 +186,7 @@ export function useMutation<
       return pipe(
         (sink: Sink<OperationResult<Data, Variables>>) => {
           source(sink);
-          // If this threw, the promise rejects, and the state doesn't change
+          // If this throws, the mutation failed to start and doesn't replace prior ones
           if (execution > lastExecution.current)
             updateState({ ...initialState, fetching: true });
         },
