@@ -486,4 +486,42 @@ describe('useSubscription with createRoot', () => {
       expect(commits).not.toContain('AB-false');
     }
   );
+
+  it('stays paused when React rebases to a source that was executed before', async () => {
+    const { client, operations, push, latest, container, root } = setup();
+    let setPause: (pause: boolean) => void;
+    let execute: () => void;
+
+    const Events = () => {
+      const [pause, _setPause] = React.useState(true);
+      setPause = _setPause;
+      const [state, _execute] = useSubscription(
+        { query: EventSubscription, variables: { id: 'a' }, pause },
+        accumulate
+      );
+      execute = _execute;
+      return <>{`${state.data}-${state.fetching}`}</>;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    execute!();
+    await tick();
+    push(latest('a'), { event: 'A' }, false);
+    flushSync(() => setPause(false));
+    flushSync(() => setPause(true));
+
+    await tick();
+    expect(operations.filter(op => op.kind === 'subscription').length).toBe(2);
+    expect(container.textContent).toBe('A-false');
+
+    push(latest('a'), { event: 'B' }, true);
+    await tick();
+    expect(container.textContent).toBe('A-false');
+  });
 });

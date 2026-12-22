@@ -23,23 +23,19 @@ import {
 } from './state';
 
 // React 18 drops render-phase updates when it rebases updates that were skipped,
-// which may restore the state of an earlier source with the same inputs. Hence,
-// sources are numbered in the order they've been created in
-const sourceIds = new WeakMap<Source<any>, number>();
-let nextSourceId = 0;
+// which may restore an earlier source with the same inputs. Hence, sources are
+// numbered in the order they've been created in. It's `null` while paused
+interface Execution<T> {
+  id: number;
+  source: Source<T> | null;
+}
 
-const trackSource = <T extends Source<any>>(source: T): T => {
-  sourceIds.set(source, nextSourceId++);
-  return source;
-};
+let nextExecutionId = 0;
 
-const isNewerSource = (
-  source: Source<any> | null,
-  prevSource: Source<any> | null
-) =>
-  !!source &&
-  !!prevSource &&
-  sourceIds.get(source)! > sourceIds.get(prevSource)!;
+const createExecution = <T>(source: Source<T> | null): Execution<T> => ({
+  id: nextExecutionId++,
+  source,
+});
 
 /** Input arguments for the {@link useSubscription} hook.
  *
@@ -258,42 +254,50 @@ export function useSubscription<
   >(handler);
   handlerRef.current = handler;
 
-  const source = React.useMemo(
+  const execution = React.useMemo(
     () =>
-      !args.pause
-        ? trackSource(client.executeSubscription(request, args.context))
-        : null,
+      createExecution(
+        !args.pause ? client.executeSubscription(request, args.context) : null
+      ),
     [client, request, args.pause, args.context]
   );
 
   const deps = [client, request, args.context, args.pause] as const;
 
   const [state, setState] = React.useState(
-    () => [source, { ...initialState, fetching: !!source }, deps] as const
+    () =>
+      [
+        execution,
+        { ...initialState, fetching: !!execution.source },
+        deps,
+      ] as const
   );
 
   let currentResult = state[1];
   if (
-    source !== state[0] &&
-    (hasDepsChanged(state[2], deps) || isNewerSource(source, state[0]))
+    execution !== state[0] &&
+    (hasDepsChanged(state[2], deps) || execution.id > state[0].id)
   ) {
     setState([
-      source,
-      (currentResult = computeNextState(state[1], { fetching: !!source })),
+      execution,
+      (currentResult = computeNextState(state[1], {
+        fetching: !!execution.source,
+      })),
       deps,
     ]);
   }
 
-  const subscribedSource = React.useRef<typeof source>(null);
+  const lastExecution = React.useRef<typeof execution | null>(null);
 
   React.useEffect(() => {
-    const source = state[0];
+    const execution = state[0];
+    const source = execution.source;
 
     let isCurrent = true;
     let isActive = !!source;
     // When the effect is remounted, its source may have completed before
-    const isRemounted = !!source && source === subscribedSource.current;
-    subscribedSource.current = source;
+    const isRemounted = execution === lastExecution.current;
+    lastExecution.current = execution;
 
     // Updates `fetching` and applies a result, if there is one. Dispatches may
     // be deferred, so whether the source is still active is checked when the
@@ -309,18 +313,15 @@ export function useSubscription<
       setState(prevState => {
         // React 18 drops the render-phase update above when it rebases updates
         // that were skipped, so it may have to be applied here again
-        const isOutdated = prevState[0]
-          ? isNewerSource(source, prevState[0])
-          : hasDepsChanged(prevState[2], deps);
         const state: typeof prevState =
-          fetching !== undefined && isOutdated
-            ? [source, computeNextState(prevState[1], { fetching }), deps]
+          fetching !== undefined && execution.id > prevState[0].id
+            ? [execution, computeNextState(prevState[1], { fetching }), deps]
             : prevState;
 
         // Results don't have a `fetching` flag, so it's compared separately. If
-        // `executeSubscription` has queued a new source, it's up to that source
+        // a newer source has been queued, it's up to that source
         const nextFetching =
-          fetching === undefined || state[0] !== source
+          fetching === undefined || state[0] !== execution
             ? state[1].fetching
             : fetching;
         const prevResult = { ...state[1], fetching: false };
@@ -370,7 +371,7 @@ export function useSubscription<
   // This is the imperative execute function passed to the user
   const executeSubscription = React.useCallback(
     (opts?: Partial<OperationContext>) => {
-      const source = trackSource(
+      const execution = createExecution(
         client.executeSubscription(request, {
           ...args.context,
           ...opts,
@@ -378,7 +379,7 @@ export function useSubscription<
       );
 
       deferDispatch(setState, state => [
-        source,
+        execution,
         state[1].fetching ? state[1] : { ...state[1], fetching: true },
         deps,
       ]);
