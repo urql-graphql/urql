@@ -162,13 +162,16 @@ export const makeFetchOptions = (
         headers[key] = value;
       });
     } else if (Array.isArray(extraOptions.headers)) {
+      const seen = new Set<string>();
       (extraOptions.headers as Array<[string, string]>).forEach(
         (value, key) => {
           if (Array.isArray(value)) {
-            if (headers[value[0]]) {
-              headers[value[0]] = `${headers[value[0]]},${value[1]}`;
+            const name = value[0].toLowerCase();
+            if (seen.has(name)) {
+              headers[name] = `${headers[name]},${value[1]}`;
             } else {
-              headers[value[0]] = value[1];
+              seen.add(name);
+              headers[name] = value[1];
             }
           } else {
             headers[key] = value;
