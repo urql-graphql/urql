@@ -48,7 +48,8 @@ import type { Operation, OperationResult, ExecutionResult } from '../types';
 import { makeResult, makeErrorResult, mergeResultPatch, noop } from '../utils';
 
 const boundaryHeaderRe = /boundary="?([^=";]+)"?/i;
-const eventStreamRe = /data: ?([^\n]+)/;
+const eventStreamRe = /data: ?([^\r\n]+)/;
+const eventBoundaryRe = /\r?\n\r?\n/;
 
 type ChunkData = Buffer | Uint8Array;
 
@@ -71,11 +72,10 @@ async function* streamBody(
 
 async function* streamToBoundedChunks(
   chunks: AsyncIterableIterator<ChunkData>,
-  boundary: string
+  boundary: string | RegExp
 ): AsyncIterableIterator<string> {
   const decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
   let buffer = '';
-  let boundaryIndex: number;
   for await (const chunk of chunks) {
     // NOTE: We're avoiding referencing the `Buffer` global here to prevent
     // auto-polyfilling in Webpack
@@ -83,10 +83,9 @@ async function* streamToBoundedChunks(
       chunk.constructor.name === 'Buffer'
         ? (chunk as Buffer).toString()
         : decoder!.decode(chunk as ArrayBuffer, { stream: true });
-    while ((boundaryIndex = buffer.indexOf(boundary)) > -1) {
-      yield buffer.slice(0, boundaryIndex);
-      buffer = buffer.slice(boundaryIndex + boundary.length);
-    }
+    const parts = buffer.split(boundary);
+    buffer = parts.pop()!;
+    for (let i = 0; i < parts.length; i++) yield parts[i];
   }
 }
 
@@ -102,7 +101,7 @@ async function* parseEventStream(
   let payload: any;
   for await (const chunk of streamToBoundedChunks(
     streamBody(response),
-    '\n\n'
+    eventBoundaryRe
   )) {
     const match = chunk.match(eventStreamRe);
     if (match) {
