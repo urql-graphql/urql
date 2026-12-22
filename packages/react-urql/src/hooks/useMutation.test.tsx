@@ -21,6 +21,7 @@ vi.mock('../context', async () => {
 import { print } from 'graphql';
 import { gql } from '@urql/core';
 import React from 'react';
+import { makeSubject } from 'wonka';
 import renderer, { act } from 'react-test-renderer';
 
 import { useClient } from '../context';
@@ -157,5 +158,51 @@ describe('on subscription update', () => {
       wrapper.update(<MutationUser {...props} />);
     });
     expect(state).toHaveProperty('fetching', false);
+  });
+});
+
+describe('on overlapping executions', () => {
+  const result = (data: number, hasNext = false) => ({ data, hasNext });
+
+  const executeTwice = () => {
+    const first = makeSubject<any>();
+    const second = makeSubject<any>();
+    client.executeMutation
+      .mockReturnValueOnce(first.source)
+      .mockReturnValueOnce(second.source);
+    renderer.create(<MutationUser {...props} />);
+    const promises: Promise<any>[] = [];
+    act(() => {
+      promises.push(execute({ id: 1 }));
+    });
+    act(() => {
+      promises.push(execute({ id: 2 }));
+    });
+    return { first, second, promises };
+  };
+
+  it('keeps fetching until the last execution has a result', () => {
+    const { first, second } = executeTwice();
+
+    act(() => first.next(result(1)));
+    expect(state).toMatchObject({ fetching: true, data: undefined });
+
+    act(() => second.next(result(2)));
+    expect(state).toMatchObject({ fetching: false, data: 2 });
+  });
+
+  it('ignores results of prior executions that arrive last', async () => {
+    const { first, second, promises } = executeTwice();
+
+    act(() => second.next(result(2)));
+    act(() => first.next(result(1, true)));
+    act(() => first.next(result(1)));
+    expect(state).toMatchObject({ fetching: false, data: 2 });
+
+    // The promises still resolve to the result of their own execution
+    expect(await Promise.all(promises)).toMatchObject([
+      { data: 1 },
+      { data: 2 },
+    ]);
   });
 });

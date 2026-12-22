@@ -147,6 +147,7 @@ export function useMutation<
   Variables extends AnyVariables = AnyVariables,
 >(query: DocumentInput<Data, Variables>): UseMutationResponse<Data, Variables> {
   const isMounted = React.useRef(true);
+  const lastExecution = React.useRef(0);
   const client = useClient();
 
   const [state, setState] =
@@ -154,24 +155,31 @@ export function useMutation<
 
   const executeMutation = React.useCallback(
     (variables: Variables, context?: Partial<OperationContext>) => {
-      deferDispatch(setState, { ...initialState, fetching: true });
+      // The state is for the last mutation that was executed, so results of
+      // prior executions, which may still be in-flight, must not update it.
+      // This is checked on dispatch, since dispatches may be deferred
+      const execution = ++lastExecution.current;
+      const dispatchState = (state: UseMutationState<Data, Variables>) => {
+        if (isMounted.current && execution === lastExecution.current)
+          setState(state);
+      };
+
+      deferDispatch(dispatchState, { ...initialState, fetching: true });
       return pipe(
         client.executeMutation<Data, Variables>(
           createRequest<Data, Variables>(query, variables),
           context || {}
         ),
         onPush(result => {
-          if (isMounted.current) {
-            deferDispatch(setState, {
-              fetching: false,
-              stale: result.stale,
-              data: result.data,
-              error: result.error,
-              extensions: result.extensions,
-              operation: result.operation,
-              hasNext: result.hasNext,
-            });
-          }
+          deferDispatch(dispatchState, {
+            fetching: false,
+            stale: result.stale,
+            data: result.data,
+            error: result.error,
+            extensions: result.extensions,
+            operation: result.operation,
+            hasNext: result.hasNext,
+          });
         }),
         filter(result => !result.hasNext),
         take(1),
