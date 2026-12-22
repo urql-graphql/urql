@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 
+import type { Source } from 'wonka';
 import { pipe, subscribe, onEnd } from 'wonka';
 import * as React from 'react';
 
@@ -20,6 +21,9 @@ import {
   computeNextState,
   hasDepsChanged,
 } from './state';
+
+// Sources that an effect has subscribed to before
+const subscribedSources = new WeakSet<Source<any>>();
 
 /** Input arguments for the {@link useSubscription} hook.
  *
@@ -264,6 +268,10 @@ export function useSubscription<
 
     let isCurrent = true;
     let isActive = !!source;
+    // A source that has completed may be subscribed to again, when the effect is
+    // remounted, or when React 18 dropped the render-phase update above
+    const isResubscribing = !!source && subscribedSources.has(source);
+    if (source) subscribedSources.add(source);
 
     // Updates `fetching` and applies a result, if there is one. Dispatches may
     // be deferred, so whether the source is still active is checked when the
@@ -284,9 +292,12 @@ export function useSubscription<
             ? [source, computeNextState(prevState[1], { fetching }), deps]
             : prevState;
 
-        // Results don't have a `fetching` flag, so it's compared separately
+        // Results don't have a `fetching` flag, so it's compared separately. If
+        // `executeSubscription` has queued a new source, it's up to that source
         const nextFetching =
-          fetching === undefined ? state[1].fetching : fetching;
+          fetching === undefined || state[0] !== source
+            ? state[1].fetching
+            : fetching;
         const prevResult = { ...state[1], fetching: false };
         const nextResult = result
           ? computeNextState(prevResult, result as Partial<typeof prevResult>)
@@ -323,9 +334,7 @@ export function useSubscription<
         })
       );
 
-    // This resets `fetching` when the effect is remounted after its source had
-    // completed, and is otherwise a noop
-    deferDispatch(dispatchUpdate, null);
+    if (isResubscribing) deferDispatch(dispatchUpdate, null);
 
     return () => {
       isCurrent = false;
@@ -343,7 +352,7 @@ export function useSubscription<
 
       deferDispatch(setState, state => [
         source,
-        { ...state[1], fetching: true },
+        state[1].fetching ? state[1] : { ...state[1], fetching: true },
         deps,
       ]);
     },

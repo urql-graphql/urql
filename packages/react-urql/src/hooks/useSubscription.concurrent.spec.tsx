@@ -311,4 +311,128 @@ describe('useSubscription with createRoot', () => {
     // The initial state and the first result
     expect(states.size).toBe(2);
   });
+
+  it('commits once when its variables change', async () => {
+    const { client, container, root } = setup();
+    let setId: (id: string) => void;
+    let commits = 0;
+
+    const Events = () => {
+      const [id, _setId] = React.useState('a');
+      setId = _setId;
+      const [state] = useSubscription({
+        query: EventSubscription,
+        variables: { id },
+      });
+      React.useEffect(() => {
+        commits++;
+      });
+      return <>{`${id}-${state.fetching}`}</>;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    expect(commits).toBe(1);
+    flushSync(() => setId('b'));
+    await tick();
+    expect(container.textContent).toBe('b-true');
+    expect(commits).toBe(2);
+  });
+
+  it('keeps its state when it is restarted while active', async () => {
+    const { client, operations, root } = setup();
+    const states = new Set<unknown>();
+    let execute: () => void;
+
+    const Events = () => {
+      const [state, _execute] = useSubscription({
+        query: EventSubscription,
+        variables: { id: 'a' },
+      });
+      execute = _execute;
+      states.add(state);
+      return null;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    execute!();
+    await tick();
+    expect(operations.filter(op => op.kind === 'subscription').length).toBe(2);
+    expect(states.size).toBe(1);
+  });
+
+  it('stays active when a prior source completes while it is restarted', async () => {
+    const { client, push, latest, container, root } = setup();
+    const commits: string[] = [];
+    let execute: () => void;
+
+    const Events = () => {
+      const [state, _execute] = useSubscription(
+        { query: EventSubscription, variables: { id: 'a' } },
+        accumulate
+      );
+      execute = _execute;
+      const text = `${state.data}-${state.fetching}`;
+      React.useEffect(() => {
+        commits.push(text);
+      }, [text]);
+      return <>{text}</>;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    execute!();
+    push(latest('a'), { event: 'A' }, false);
+    await tick();
+
+    expect(container.textContent).toBe('A-true');
+    expect(commits).toEqual(['undefined-true', 'A-true']);
+  });
+
+  it('is active when it is paused and unpaused after completing', async () => {
+    const { client, push, latest, container, root } = setup();
+    let setPause: (pause: boolean) => void;
+
+    const Events = () => {
+      const [pause, _setPause] = React.useState(false);
+      setPause = _setPause;
+      const [state] = useSubscription({
+        query: EventSubscription,
+        variables: { id: 'a' },
+        pause,
+      });
+      return <>{String(state.fetching)}</>;
+    };
+
+    root.render(
+      <Provider value={client}>
+        <Events />
+      </Provider>
+    );
+
+    await tick();
+    push(latest('a'), { event: 'A' }, true);
+    push(latest('a'), { event: 'B' }, false);
+    flushSync(() => setPause(true));
+    flushSync(() => setPause(false));
+
+    await tick();
+    expect(container.textContent).toBe('true');
+  });
 });
