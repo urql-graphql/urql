@@ -250,70 +250,92 @@ export function useSubscription<
     () => [source, { ...initialState, fetching: !!source }, deps] as const
   );
 
-  let currentResult = state[1];
-  if (source !== state[0] && hasDepsChanged(state[2], deps)) {
-    setState([
-      source,
-      (currentResult = computeNextState(state[1], { fetching: !!source })),
-      deps,
-    ]);
-  }
+  // When the inputs change, the state for the new source is derived during
+  // render and stored by the effect's first update. As in `useQuery`, it isn't
+  // stored with a render-phase update, since React 18 drops those when it
+  // rebases skipped lower-priority updates
+  const isStale = source !== state[0] && hasDepsChanged(state[2], deps);
+  const currentResult = React.useMemo(
+    () =>
+      isStale ? computeNextState(state[1], { fetching: !!source }) : state[1],
+    [isStale, state[1], source]
+  );
+
+  const currentState: typeof state = isStale
+    ? [source, currentResult, deps]
+    : state;
+
+  // Applies the derived state to the state that an update is based on
+  const deriveState = (prevState: typeof state): typeof state =>
+    prevState === state
+      ? currentState
+      : source !== prevState[0] && hasDepsChanged(prevState[2], deps)
+        ? [source, computeNextState(prevState[1], { fetching: !!source }), deps]
+        : prevState;
 
   React.useEffect(() => {
-    const source = state[0];
-    const updateResult = (
-      result: Partial<UseSubscriptionState<Data, Variables>>,
-      fetching?: boolean
+    const source = currentState[0];
+
+    let isCurrent = true;
+    let isActive = !!source;
+
+    // Updates `fetching` and applies a result, if there is one. Dispatches may
+    // be deferred, so whether this effect is still current and its source is
+    // still active is checked when the update is handed to React, but not
+    // inside the updater, since React may replay updates it already queued
+    const dispatchUpdate = (
+      result: Partial<UseSubscriptionState<Data, Variables>> | null
     ) => {
-      deferDispatch(setState, state => {
-        if (state[0] !== source) return state;
+      if (!isCurrent) return;
 
-        let nextResult = computeNextState(state[1], result);
-        if (fetching !== undefined && nextResult.fetching !== fetching) {
+      const fetching = isActive;
+      setState(prevState => {
+        const state = deriveState(prevState);
+        let nextResult = result
+          ? computeNextState(state[1], result as Partial<(typeof state)[1]>)
+          : state[1];
+        if (nextResult.fetching !== fetching)
           nextResult = { ...nextResult, fetching };
-        }
-
         if (state[1] === nextResult) return state;
+
         if (
+          result &&
           handlerRef.current &&
           nextResult.data != null &&
           state[1].data !== nextResult.data
         ) {
-          nextResult.data = handlerRef.current(
-            state[1].data,
-            nextResult.data
-          ) as any;
+          nextResult = {
+            ...nextResult,
+            data: handlerRef.current(state[1].data, nextResult.data) as any,
+          };
         }
 
-        return [state[0], nextResult as any, state[2]];
+        return [state[0], nextResult, state[2]];
       });
     };
 
-    const updateFetching = (fetching: boolean) => {
-      deferDispatch(setState, state => {
-        if (state[0] !== source || state[1].fetching === fetching) return state;
-        return [state[0], { ...state[1], fetching }, state[2]] as const;
-      });
-    };
-
-    if (source) {
-      let isSubscribed = true;
-      const subscription = pipe(
+    const subscription =
+      source &&
+      pipe(
         source,
         onEnd(() => {
-          if (isSubscribed) updateFetching(false);
+          isActive = false;
+          deferDispatch(dispatchUpdate, null);
         }),
-        subscribe(result => updateResult(result, true))
+        subscribe(result => {
+          deferDispatch(dispatchUpdate, result as any);
+        })
       );
 
-      return () => {
-        isSubscribed = false;
-        subscription.unsubscribe();
-      };
-    } else {
-      updateResult({ fetching: false });
-    }
-  }, [state[0]]);
+    // This stores the derived state, and resets `fetching` if this effect was
+    // remounted after its source has previously completed
+    deferDispatch(dispatchUpdate, null);
+
+    return () => {
+      isCurrent = false;
+      if (subscription) subscription.unsubscribe();
+    };
+  }, [currentState[0]]);
 
   // This is the imperative execute function passed to the user
   const executeSubscription = React.useCallback(
@@ -325,7 +347,7 @@ export function useSubscription<
 
       deferDispatch(setState, state => [
         source,
-        { ...state[1], fetching: true },
+        { ...deriveState(state)[1], fetching: true },
         deps,
       ]);
     },
