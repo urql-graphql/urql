@@ -136,6 +136,30 @@ describe('fetching', () => {
     expect(result.current[0]).toMatchObject({ fetching: false, error });
   });
 
+  it('becomes active again when a completed subscription is restarted', () => {
+    const subject = makeSubject<{ data: number }>();
+    client.executeSubscription.mockReturnValueOnce(subject.source);
+    const { result } = renderHook(() => useSubscription({ query }));
+
+    act(() => subject.complete());
+    expect(result.current[0].fetching).toBe(false);
+
+    client.executeSubscription.mockReturnValue(never);
+    act(() => result.current[1]());
+    expect(result.current[0].fetching).toBe(true);
+  });
+
+  it('becomes active when a paused subscription is executed', () => {
+    client.executeSubscription.mockReturnValue(never);
+    const { result } = renderHook(() =>
+      useSubscription({ query, pause: true })
+    );
+
+    expect(result.current[0].fetching).toBe(false);
+    act(() => result.current[1]());
+    expect(result.current[0].fetching).toBe(true);
+  });
+
   it('remains active after local Strict Mode cleanup', () => {
     const subject = makeSubject<{ data: number }>();
     client.executeSubscription.mockReturnValue(subject.source);

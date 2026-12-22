@@ -323,7 +323,11 @@ export function useSubscription<
         ...opts,
       });
 
-      deferDispatch(setState, state => [source, state[1], deps]);
+      deferDispatch(setState, state => [
+        source,
+        { ...state[1], fetching: true },
+        deps,
+      ]);
     },
     [client, request, args.context, args.pause]
   );
