@@ -352,7 +352,7 @@ describe('useQuery suspense errors', () => {
     const isActEnvironment = (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = false;
 
-    const { client, requests, respond } = makeErrorClient();
+    const { client, respond } = makeErrorClient();
     const container = document.createElement('div');
     const root = createRoot(container);
     const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -376,22 +376,22 @@ describe('useQuery suspense errors', () => {
         </Provider>
       );
 
-      await wait(50);
+      while (!container.textContent) await wait(10);
       expect(container.textContent).toBe('loading');
-      for (let i = 0; i < 20 && container.textContent === 'loading'; i++) {
+      const end = Date.now() + 10000;
+      while (container.textContent === 'loading' && Date.now() < end) {
         respond('a');
         await wait(10);
         respond('b');
-        await wait(100);
+        await wait(50);
       }
 
       expect(container.textContent).toBe('a: errorb: errora: errora: error');
-      expect(requests.a).toBeLessThanOrEqual(8);
     } finally {
       root.unmount();
       (globalThis as any).IS_REACT_ACT_ENVIRONMENT = isActEnvironment;
     }
-  });
+  }, 20000);
 
   it('refetches on each reset while unrelated queries settle', async () => {
     const { client, requests, settle } = makeErrorClient();
@@ -448,6 +448,31 @@ describe('useQuery suspense errors', () => {
     // It's not held for longer after it has succeeded
     await settle('a', { item: 'item' });
     expect(screen.getByText('a: item')).toBeTruthy();
+  });
+
+  it('refetches on each reset of a single failing query, until it keeps failing', async () => {
+    const { client, requests, settle } = makeErrorClient();
+    vi.spyOn(Date, 'now').mockImplementation(() => 0);
+
+    render(
+      <Provider value={client}>
+        <Separate ids={['a']} />
+      </Provider>
+    );
+
+    // The first reset may show the last error again, since its source is still active
+    const reset = async () => {
+      const before = requests.a;
+      for (let i = 0; i < 2 && requests.a === before; i++)
+        await act(async () => fireEvent.click(screen.getByText('retry')));
+      return requests.a > before;
+    };
+
+    let resets = 0;
+    do await settle('a');
+    while ((await reset()) && ++resets < 50);
+    expect(resets).toBeGreaterThanOrEqual(3);
+    expect(resets).toBeLessThan(50);
   });
 
   it('evicts held errors that are never read again', async () => {

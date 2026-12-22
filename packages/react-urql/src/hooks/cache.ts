@@ -29,6 +29,7 @@ interface ClientWithCache extends Client {
   _react?: Cache;
 }
 
+const UNHELD_FAILURES = 8;
 const MIN_HOLD = 1000;
 const MAX_HOLD = 30000;
 // After this time a query's prior failures don't count anymore
@@ -43,9 +44,9 @@ const isError = (entry: CacheEntry): entry is OperationResult =>
 // again, and several failing queries can keep evicting each other forever.
 //
 // A retry can't be told apart from a reset error boundary while rendering. Hence,
-// errors are held for a short time if other queries are suspended, and each time
-// a query fails again without having been committed, its error is held for twice
-// as long. Eventually, a retry finds all errors in the cache and is committed.
+// errors are held for a short time if other queries are suspended, or if a query
+// keeps failing. Each time it fails again without having been committed, its error
+// is held for twice as long. Eventually, a retry finds all errors in the cache and is committed.
 export const getCacheForClient = (client: Client): Cache => {
   if (!(client as ClientWithCache)._react) {
     const reclaim = new Set();
@@ -105,11 +106,12 @@ export const getCacheForClient = (client: Client): Cache => {
           if (!isError(map.get(key))) return;
 
           const prevFailure = failures.get(key);
-          // Without other suspended queries, a retry is less likely, so errors
-          // are only held after an error boundary may have been reset twice
+          // Without other suspended queries, this is likely the only failing one.
+          // React may render it again before it commits an error boundary, which
+          // can refetch a few times, so those failures mustn't affect a reset
           const backoff = Math.max(
-            prevFailure ? prevFailure.backoff + 1 : -2,
-            suspended.size ? 0 : -2
+            prevFailure ? prevFailure.backoff + 1 : -UNHELD_FAILURES,
+            suspended.size ? 0 : -UNHELD_FAILURES
           );
           const hold =
             backoff < 0 ? 0 : Math.min(MIN_HOLD * 2 ** backoff, MAX_HOLD);
