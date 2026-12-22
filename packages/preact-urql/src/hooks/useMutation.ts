@@ -149,7 +149,8 @@ export function useMutation<
   Variables extends AnyVariables = AnyVariables,
 >(query: DocumentInput<Data, Variables>): UseMutationResponse<Data, Variables> {
   const isMounted = useRef(true);
-  const lastExecution = useRef<object | null>(null);
+  const executions = useRef(0);
+  const lastExecution = useRef(0);
   const client = useClient();
 
   const [state, setState] =
@@ -157,40 +158,39 @@ export function useMutation<
 
   const executeMutation = useCallback(
     (variables: Variables, context?: Partial<OperationContext>) => {
-      // This may throw, in which case prior executions keep updating the state
       const source = client.executeMutation<Data, Variables>(
         createRequest<Data, Variables>(query, variables),
         context || {}
       );
 
       // The state is for the last mutation that was executed, so results of
-      // prior executions, which may still be in-flight, must not update it
-      const prior = lastExecution.current;
-      const execution = (lastExecution.current = {});
-      setState({ ...initialState, fetching: true });
+      // prior executions, which may still be in-flight, must not update it.
+      // A mutation replaces prior ones once it has started or has a result
+      const execution = ++executions.current;
+      const updateState = (newState: UseMutationState<Data, Variables>) => {
+        if (isMounted.current && execution >= lastExecution.current) {
+          lastExecution.current = execution;
+          setState(newState);
+        }
+      };
+
       return pipe(
         (sink: Sink<OperationResult<Data, Variables>>) => {
-          try {
-            source(sink);
-          } catch (error) {
-            // The promise rejects, and the prior execution updates the state again
-            if (execution === lastExecution.current)
-              lastExecution.current = prior;
-            throw error;
-          }
+          source(sink);
+          // If this threw, the promise rejects, and the state doesn't change
+          if (execution > lastExecution.current)
+            updateState({ ...initialState, fetching: true });
         },
         onPush(result => {
-          if (isMounted.current && execution === lastExecution.current) {
-            setState({
-              fetching: false,
-              stale: result.stale,
-              data: result.data,
-              hasNext: result.hasNext,
-              error: result.error,
-              extensions: result.extensions,
-              operation: result.operation,
-            });
-          }
+          updateState({
+            fetching: false,
+            stale: result.stale,
+            data: result.data,
+            hasNext: result.hasNext,
+            error: result.error,
+            extensions: result.extensions,
+            operation: result.operation,
+          });
         }),
         filter(result => !result.hasNext),
         take(1),

@@ -241,6 +241,60 @@ describe('useMutation', () => {
         operation: 'operation 1',
       });
     });
+
+    it('keeps a prior result that arrives while starting the last one throws', async () => {
+      const first = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation')
+        .mockReturnValueOnce(first.source as OperationResultSource<any>)
+        .mockReturnValueOnce((() => {
+          first.next(result(1));
+          throw new Error('test');
+        }) as any);
+      const mutation = useMutation('mutation { test }');
+      mutation.executeMutation({ id: 1 });
+      await expect(mutation.executeMutation({ id: 2 })).rejects.toThrow('test');
+      expect(readonly(mutation)).toMatchObject({ fetching: false, data: 1 });
+    });
+
+    it('keeps fetching when a prior result arrives while the last one starts', () => {
+      const first = makeSubject<any>();
+      const second = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation')
+        .mockReturnValueOnce(first.source as OperationResultSource<any>)
+        .mockReturnValueOnce(((sink: any) => {
+          first.next(result(1));
+          second.source(sink);
+        }) as any);
+      const mutation = useMutation('mutation { test }');
+      mutation.executeMutation({ id: 1 });
+      mutation.executeMutation({ id: 2 });
+      expect(mutation.fetching.value).toBe(true);
+      second.next(result(2));
+      expect(readonly(mutation)).toMatchObject({ fetching: false, data: 2 });
+    });
+
+    it('updates with the prior execution when a synchronous watcher throws', () => {
+      const first = makeSubject<any>();
+      vi.spyOn(client, 'executeMutation').mockReturnValueOnce(
+        first.source as OperationResultSource<any>
+      );
+      const mutation = useMutation('mutation { test }');
+      mutation.executeMutation({ id: 1 });
+      first.next(result('partial', true));
+
+      const stop = watch(
+        mutation.fetching,
+        () => {
+          stop();
+          mutation.executeMutation({ id: BigInt(3) });
+        },
+        { flush: 'sync' }
+      );
+
+      expect(() => mutation.executeMutation({ id: 2 })).toThrow();
+      first.next(result(1));
+      expect(readonly(mutation)).toMatchObject({ fetching: false, data: 1 });
+    });
   });
 
   it('creates requests with variables that a synchronous watcher updates', () => {
@@ -257,9 +311,15 @@ describe('useMutation', () => {
     expect(request.key).toBe(createRequest(request.query, { id: 2 }).key);
   });
 
-  it('stops fetching when a mutation fails to start', () => {
+  it('stops fetching when a mutation fails to start', async () => {
     const mutation = useMutation('mutation { test }');
     expect(() => mutation.executeMutation({ id: BigInt(1) })).toThrow();
+    expect(mutation.fetching.value).toBe(false);
+
+    vi.spyOn(client, 'executeMutation').mockReturnValueOnce((() => {
+      throw new Error('test');
+    }) as any);
+    await expect(mutation.executeMutation({ id: 1 })).rejects.toThrow('test');
     expect(mutation.fetching.value).toBe(false);
   });
 

@@ -220,5 +220,74 @@ describe('useMutation', () => {
       act(() => first.next(result(1)));
       expect(state).toMatchObject({ fetching: false, data: 1 });
     });
+
+    it('keeps a prior result that arrives while starting the last one throws', async () => {
+      const first = makeSubject<any>();
+      client.executeMutation
+        .mockReturnValueOnce(first.source)
+        .mockReturnValueOnce(() => {
+          first.next(result(1));
+          throw new Error('test');
+        });
+      render(
+        h(Provider, {
+          value: client as any,
+          children: [h(MutationUser, { ...props })],
+        })
+      );
+      act(() => {
+        execute({ id: 1 });
+      });
+      let promise: any;
+      act(() => {
+        promise = execute({ id: 2 });
+      });
+      await expect(promise).rejects.toThrow('test');
+      expect(state).toMatchObject({ fetching: false, data: 1 });
+    });
+
+    it('keeps fetching when a prior result arrives while the last one starts', () => {
+      const first = makeSubject<any>();
+      const second = makeSubject<any>();
+      client.executeMutation
+        .mockReturnValueOnce(first.source)
+        .mockReturnValueOnce((sink: any) => {
+          first.next(result(1));
+          second.source(sink);
+        });
+      render(
+        h(Provider, {
+          value: client as any,
+          children: [h(MutationUser, { ...props })],
+        })
+      );
+      act(() => {
+        execute({ id: 1 });
+      });
+      act(() => {
+        execute({ id: 2 });
+      });
+      expect(state).toMatchObject({ fetching: true, data: undefined });
+      act(() => second.next(result(2)));
+      expect(state).toMatchObject({ fetching: false, data: 2 });
+    });
+
+    it('keeps its state when a mutation throws while starting', async () => {
+      client.executeMutation.mockReturnValueOnce(() => {
+        throw new Error('test');
+      });
+      render(
+        h(Provider, {
+          value: client as any,
+          children: [h(MutationUser, { ...props })],
+        })
+      );
+      let promise: any;
+      act(() => {
+        promise = execute({ id: 1 });
+      });
+      await expect(promise).rejects.toThrow('test');
+      expect(state).toMatchObject({ fetching: false, data: undefined });
+    });
   });
 });

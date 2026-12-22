@@ -147,7 +147,9 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
 
   // These aren't reactive, since effects that execute the mutation would otherwise
   // depend on its state, and execute it again on each result
-  let lastExecution: { isPending: boolean } | undefined;
+  let executions = 0;
+  let lastExecution = 0;
+  let isPending = false;
   let lastResult: OperationResult<T, V> | undefined;
 
   return {
@@ -163,38 +165,40 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
       context?: Partial<OperationContext>
     ): Promise<OperationResult<T, V>> {
       // The state is for the last mutation that was executed, so results of
-      // prior executions, which may still be in-flight, must not update it
-      const prior = lastExecution;
-      const execution = { isPending: true };
-      lastExecution = execution;
+      // prior executions, which may still be in-flight, must not update it.
+      // A mutation replaces prior ones once it has started or has a result
+      const execution = ++executions;
 
-      // If the mutation fails to start, the prior execution updates the state again
+      // If the mutation fails to start, the state is still for the prior one
       const attempt = <R>(start: () => R): R => {
         try {
           return start();
         } catch (error) {
-          if (execution === lastExecution) {
-            lastExecution = prior;
-            fetching.value = !!prior && prior.isPending;
-          }
+          fetching.value = isPending;
           throw error;
         }
       };
 
-      fetching.value = true;
-
-      const source = attempt(() =>
-        client.value.executeMutation<T, V>(
+      const source = attempt(() => {
+        fetching.value = true;
+        return client.value.executeMutation<T, V>(
           createRequestWithArgs<T, V>({ query, variables }),
           context || {}
-        )
-      );
+        );
+      });
 
       return pipe(
-        (sink: Sink<OperationResult<T, V>>) => attempt(() => source(sink)),
+        (sink: Sink<OperationResult<T, V>>) => {
+          attempt(() => source(sink));
+          if (execution > lastExecution) {
+            lastExecution = execution;
+            fetching.value = isPending = true;
+          }
+        },
         onPush(result => {
-          execution.isPending = false;
-          if (execution !== lastExecution) return;
+          if (execution < lastExecution) return;
+          lastExecution = execution;
+          isPending = false;
 
           // Updating a ref may synchronously trigger a watcher that executes another
           // mutation, whose result must then not be overwritten by this one
@@ -205,7 +209,7 @@ export function callUseMutation<T = any, V extends AnyVariables = AnyVariables>(
 
           update(data, result.data);
           update(stale, result.stale);
-          update(fetching, execution !== lastExecution);
+          update(fetching, isPending);
           update(error, result.error);
           update(operation, result.operation);
           update(extensions, result.extensions);

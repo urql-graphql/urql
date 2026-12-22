@@ -149,7 +149,8 @@ export function useMutation<
   Variables extends AnyVariables = AnyVariables,
 >(query: DocumentInput<Data, Variables>): UseMutationResponse<Data, Variables> {
   const isMounted = React.useRef(true);
-  const lastExecution = React.useRef<object | null>(null);
+  const executions = React.useRef(0);
+  const lastExecution = React.useRef(0);
   const client = useClient();
 
   const [state, setState] =
@@ -157,7 +158,6 @@ export function useMutation<
 
   const executeMutation = React.useCallback(
     (variables: Variables, context?: Partial<OperationContext>) => {
-      // This may throw, in which case prior executions keep updating the state
       const source = client.executeMutation<Data, Variables>(
         createRequest<Data, Variables>(query, variables),
         context || {}
@@ -165,41 +165,39 @@ export function useMutation<
 
       // The state is for the last mutation that was executed, so results of
       // prior executions, which may still be in-flight, must not update it.
-      // This is checked on dispatch, since dispatches may be deferred
-      const prior = lastExecution.current;
-      const execution = (lastExecution.current = {});
-      const dispatchState = (state: UseMutationState<Data, Variables>) => {
-        if (execution === lastExecution.current) setState(state);
+      // A mutation replaces prior ones once it has started or has a result
+      const execution = ++executions.current;
+      const updateState = (newState: UseMutationState<Data, Variables>) => {
+        if (isMounted.current && execution >= lastExecution.current) {
+          lastExecution.current = execution;
+          // This is checked again on dispatch, since dispatches may be deferred
+          deferDispatch((state: UseMutationState<Data, Variables>) => {
+            if (execution === lastExecution.current) setState(state);
+          }, newState);
+        }
       };
 
       // During a Strict Mode remount, children may execute mutations before this
       // component's effects have run again
       isMounted.current = true;
 
-      deferDispatch(dispatchState, { ...initialState, fetching: true });
       return pipe(
         (sink: Sink<OperationResult<Data, Variables>>) => {
-          try {
-            source(sink);
-          } catch (error) {
-            // The promise rejects, and the prior execution updates the state again
-            if (execution === lastExecution.current)
-              lastExecution.current = prior;
-            throw error;
-          }
+          source(sink);
+          // If this threw, the promise rejects, and the state doesn't change
+          if (execution > lastExecution.current)
+            updateState({ ...initialState, fetching: true });
         },
         onPush(result => {
-          if (isMounted.current) {
-            deferDispatch(dispatchState, {
-              fetching: false,
-              stale: result.stale,
-              data: result.data,
-              error: result.error,
-              extensions: result.extensions,
-              operation: result.operation,
-              hasNext: result.hasNext,
-            });
-          }
+          updateState({
+            fetching: false,
+            stale: result.stale,
+            data: result.data,
+            error: result.error,
+            extensions: result.extensions,
+            operation: result.operation,
+            hasNext: result.hasNext,
+          });
         }),
         filter(result => !result.hasNext),
         take(1),
