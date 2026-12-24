@@ -94,4 +94,15 @@ describe('extractFiles', () => {
       new Map([['variables.files.0', file]])
     );
   });
+
+  it('extracts files from objects that are referenced more than once', () => {
+    const file = new Blob();
+    const input = { file };
+    expect(extractFiles({ a: input, b: input })).toEqual(
+      new Map([
+        ['variables.a.file', file],
+        ['variables.b.file', file],
+      ])
+    );
+  });
 });

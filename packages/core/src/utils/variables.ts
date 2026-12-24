@@ -63,6 +63,7 @@ const extract = (map: FileMap, path: string, x: any): void => {
   } else {
     seen.add(x);
     for (const key in x) extract(map, `${path}.${key}`, x[key]);
+    seen.delete(x);
   }
 };
 
