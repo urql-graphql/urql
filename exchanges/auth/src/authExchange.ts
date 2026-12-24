@@ -203,7 +203,14 @@ export function authExchange(
     const retries = makeSubject<Operation>();
     const errors = makeSubject<OperationResult>();
 
-    let retryQueue = new Map<number, Operation>();
+    let retryQueue = new Map<number | string, Operation>();
+
+    // Identical mutations share an `Operation.key`, so each queued mutation
+    // is additionally identified by its client instance
+    const getQueueKey = ({ kind, key, context }: Operation): number | string =>
+      kind === 'mutation' && context._instance
+        ? `${key}:${context._instance}`
+        : key;
 
     function flushQueue() {
       authPromise = undefined;
@@ -302,7 +309,7 @@ export function authExchange(
       function refreshAuth(operation: Operation) {
         // add to retry queue to try again later
         retryQueue.set(
-          operation.key,
+          getQueueKey(operation),
           addAuthAttemptToOperation(operation, true)
         );
 
@@ -337,7 +344,10 @@ export function authExchange(
         merge([retries.source, operations$]),
         map(operation => {
           if (operation.kind === 'teardown') {
-            retryQueue.delete(operation.key);
+            // Teardowns cancel all operations with the same key
+            retryQueue.forEach((queued, queueKey) => {
+              if (queued.key === operation.key) retryQueue.delete(queueKey);
+            });
             return operation;
           } else if (
             operation.context._instance &&
@@ -349,9 +359,10 @@ export function authExchange(
           } else if (authPromise || !config) {
             if (!authPromise) initAuth();
 
-            if (!retryQueue.has(operation.key))
+            const queueKey = getQueueKey(operation);
+            if (!retryQueue.has(queueKey))
               retryQueue.set(
-                operation.key,
+                queueKey,
                 addAuthAttemptToOperation(operation, false)
               );
 
