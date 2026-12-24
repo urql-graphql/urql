@@ -10,6 +10,8 @@ import {
   scan,
   tap,
   map,
+  filter,
+  merge,
 } from 'wonka';
 
 import {
@@ -23,10 +25,17 @@ import {
 import { vi, expect, it } from 'vitest';
 import { print } from 'graphql';
 import {
+  mutationOperation,
   queryResponse,
   queryOperation,
 } from '../../../packages/core/src/test-utils';
 import { authExchange } from './authExchange';
+
+const makeMutation = (_instance?: number) =>
+  makeOperation('mutation', mutationOperation, {
+    ...mutationOperation.context,
+    _instance: _instance as any,
+  });
 
 const makeExchangeArgs = () => {
   const operations: Operation[] = [];
@@ -384,6 +393,102 @@ it('calls willAuthError on queued operations', async () => {
     'context.fetchOptions.headers.Authorization',
     'final-token'
   );
+});
+
+it('queues each of several identical mutations', async () => {
+  const { exchangeArgs, operations } = makeExchangeArgs();
+  const { source, next } = makeSubject<any>();
+
+  let refreshed = false;
+
+  pipe(
+    source,
+    authExchange(async () => ({
+      addAuthToOperation: operation => operation,
+      willAuthError: () => !refreshed,
+      didAuthError: () => false,
+      async refreshAuth() {
+        refreshed = true;
+      },
+    }))(exchangeArgs),
+    publish
+  );
+
+  // While the exchange is initializing
+  next(makeMutation(1));
+  next(makeMutation(2));
+  await new Promise(resolve => setTimeout(resolve));
+  expect(operations.map(op => op.context._instance)).toEqual([1, 2]);
+
+  // While the authentication is being refreshed
+  refreshed = false;
+  next(makeMutation(3));
+  next(makeMutation(4));
+  await new Promise(resolve => setTimeout(resolve));
+  expect(operations.map(op => op.context._instance)).toEqual([1, 2, 3, 4]);
+});
+
+it('retries each of several identical mutations after an auth error', async () => {
+  const { exchangeArgs } = makeExchangeArgs();
+  const operations: Operation[] = [];
+  const { source, next } = makeSubject<any>();
+  const { source: result$, next: nextResult } = makeSubject<any>();
+
+  pipe(
+    source,
+    authExchange(async () => ({
+      addAuthToOperation: operation => operation,
+      didAuthError: () => true,
+      async refreshAuth() {},
+    }))({
+      ...exchangeArgs,
+      forward: op$ =>
+        merge([
+          result$,
+          pipe(
+            op$,
+            tap(op => operations.push(op)),
+            filter(() => false)
+          ),
+        ]),
+    }),
+    publish
+  );
+
+  await new Promise(resolve => setTimeout(resolve));
+  next(makeMutation(1));
+  next(makeMutation(2));
+  expect(operations.map(op => op.context._instance)).toEqual([1, 2]);
+
+  const error = new CombinedError({ graphQLErrors: ['Unauthorized'] });
+  nextResult({ operation: operations[0], error });
+  nextResult({ operation: operations[1], error });
+  await new Promise(resolve => setTimeout(resolve));
+  expect(operations.map(op => op.context._instance)).toEqual([1, 2, 1, 2]);
+});
+
+it('removes all identical mutations from the queue on teardown', async () => {
+  const { exchangeArgs, operations } = makeExchangeArgs();
+  const { source, next } = makeSubject<any>();
+
+  pipe(
+    source,
+    authExchange(async () => ({
+      addAuthToOperation: operation => operation,
+      didAuthError: () => false,
+      async refreshAuth() {},
+    }))(exchangeArgs),
+    publish
+  );
+
+  next(makeMutation(1));
+  next(makeMutation(2));
+  // Identical queries are only queued once
+  next(queryOperation);
+  next(queryOperation);
+  next(makeOperation('teardown', makeMutation()));
+  await new Promise(resolve => setTimeout(resolve));
+  expect(operations.map(op => op.kind)).toEqual(['teardown', 'query']);
 });
 
 it('does not infinitely retry authentication when an operation did error', async () => {
