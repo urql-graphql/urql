@@ -32,6 +32,13 @@ describe('stringifyVariables', () => {
     expect(stringifyVariables(x)).toBe('{"x":null}');
   });
 
+  it('returns null for circular arrays', () => {
+    const x = [] as any[];
+    x.push(x);
+    expect(stringifyVariables(x)).toBe('[null]');
+    expect(stringifyVariables({ x })).toBe('{"x":[null]}');
+  });
+
   it('stringifies dates correctly', () => {
     const date = new Date('2019-12-11T04:20:00');
     expect(stringifyVariables(date)).toBe(`"${date.toJSON()}"`);
@@ -91,6 +98,15 @@ describe('extractFiles', () => {
   it('extracts files from nested arrays', () => {
     const file = new Blob();
     expect(extractFiles({ files: [file] })).toEqual(
+      new Map([['variables.files.0', file]])
+    );
+  });
+
+  it('extracts files from circular arrays', () => {
+    const file = new Blob();
+    const files = [file] as any[];
+    files.push(files);
+    expect(extractFiles({ files })).toEqual(
       new Map([['variables.files.0', file]])
     );
   });
