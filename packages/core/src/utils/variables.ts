@@ -11,11 +11,13 @@ const stringify = (x: any, includeFiles: boolean): string => {
   } else if (x.toJSON) {
     return stringify(x.toJSON(), includeFiles);
   } else if (Array.isArray(x)) {
+    seen.add(x);
     let out = '[';
     for (let i = 0, l = x.length; i < l; i++) {
       if (out.length > 1) out += ',';
       out += stringify(x[i], includeFiles) || 'null';
     }
+    seen.delete(x);
     out += ']';
     return out;
   } else if (
@@ -56,8 +58,10 @@ const extract = (map: FileMap, path: string, x: any): void => {
   if (x == null || typeof x !== 'object' || x.toJSON || seen.has(x)) {
     /*noop*/
   } else if (Array.isArray(x)) {
+    seen.add(x);
     for (let i = 0, l = x.length; i < l; i++)
       extract(map, `${path}.${i}`, x[i]);
+    seen.delete(x);
   } else if (x instanceof FileConstructor || x instanceof BlobConstructor) {
     map.set(path, x as File | Blob);
   } else {
