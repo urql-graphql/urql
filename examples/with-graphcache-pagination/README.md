@@ -35,6 +35,6 @@ npm run start
 
 This example contains:
 
-- The `urql` bindings and a React app with a client set up in [`src/App.js`](src/App.js)
-- The `cacheExchange` from `@urql/exchange-graphcache` in [`src/App.js`](src/App.js)
-- A paginated query for packages in [`src/pages/PaginatedNpmSearch.js`](src/pages/PaginatedNpmSearch.js)
+- The `urql` bindings and a React app with a client set up in [`src/App.jsx`](src/App.jsx)
+- The `cacheExchange` from `@urql/exchange-graphcache` in [`src/App.jsx`](src/App.jsx)
+- A paginated query for packages in [`src/PaginatedNpmSearch.jsx`](src/PaginatedNpmSearch.jsx)

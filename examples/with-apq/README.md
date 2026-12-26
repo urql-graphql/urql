@@ -36,4 +36,4 @@ This example contains:
 
 - The `urql` bindings and a React app with a client set up in [`src/App.jsx`](src/App.jsx)
 - The `persistedFetchExchange` from `@urql/exchange-persisted-fetch` in [`src/App.jsx`](src/App.jsx)
-- A query for locations in [`src/LocationsList.jsx`](src/pages/LocationsList.jsx)
+- A query for locations in [`src/LocationsList.jsx`](src/LocationsList.jsx)
