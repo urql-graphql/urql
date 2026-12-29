@@ -66,8 +66,14 @@ We can declare the maximum number of attempts (including the initial request) wi
 
 ## Reacting to Different Errors
 
-We can introduce specific triggers for the `retryExchange` to start retrying operations,
-let's look at an example:
+Use one `retryExchange` per client. When exchanges are stacked, one exchange can reset
+the retry count for an operation that another exchange is still retrying. This can
+send more requests than `maxNumberAttempts` allows.
+
+Combine error conditions in a single `retryIf` callback so they share the same
+backoff and attempt limit. The callback receives the error and the failed
+operation. This example retries queries on network errors and GraphQL errors
+whose `extensions.code` is `TEMPORARILY_UNAVAILABLE`:
 
 ```js
 import { Client, cacheExchange, fetchExchange } from 'urql';
@@ -78,17 +84,24 @@ const client = new Client({
   exchanges: [
     cacheExchange,
     retryExchange({
-      retryIf: error => {
-        return !!(error.graphQLErrors.length > 0 || error.networkError);
-      },
+      maxNumberAttempts: 2,
+      retryIf: (error, operation) =>
+        operation.kind === 'query' &&
+        (Boolean(error.networkError) ||
+          error.graphQLErrors.some(
+            graphqlError => graphqlError.extensions.code === 'TEMPORARILY_UNAVAILABLE'
+          )),
     }),
     fetchExchange,
   ],
 });
 ```
 
-In the above example we'll retry when we have `graphQLErrors` or a `networkError`, we can go
-more granular and check for certain errors in `graphQLErrors`.
+The initial request counts toward the two-attempt limit, even if the retry
+fails with a different kind of error.
+
+A network error can occur after the server has applied a mutation. Only retry
+mutations that are safe to run again or that the server can deduplicate.
 
 ## Failover / Fallback
 
